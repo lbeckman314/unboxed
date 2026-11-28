@@ -1,0 +1,8 @@
+# Binary assets pinned in scripts/unboxed/assets.lock (fetch.sh puts them in place)
+public/unboxed/play/alpine.erofs
+public/unboxed/play/apk/
+public/unboxed/play/.apk-*.tar.gz
+*.part
+
+node_modules/
+.DS_Store
