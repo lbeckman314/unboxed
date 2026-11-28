@@ -18,7 +18,7 @@ In one day Unboxed went from a paste-a-repo prototype to a tested, embeddable pr
 | --- | --- | --- |
 | 21:08 | Added the top-100 repo report (`scripts/unboxed/top-100-repos.md`) | `1bf93e0` |
 | 20:56 | Prebuilt release binaries for tools Alpine lacks: Glow, duf and tealdeer (offline), installed in the guest by `unboxed-get`; gcompat added | `a9b4b99` |
-| 07:29 | Skipped lazygit's first-run popup. **This is the version in your zip.** | `36b6a17` |
+| 07:29 | Skipped lazygit's first-run popup. | `36b6a17` |
 | 07:07–07:23 | Overnight: smoke tests, weekly refresh workflow, binaries out of git, try-it badge, embed mode, phone key bar, download progress, accessibility fixes, lazygit and gum | `0f28576`…`811b725` |
 | 07:03 | Animated "From repo to running" section | `46d6a4a` |
 | 06:13 | Launched the landing page at `/unboxed/`; playground moved to `/unboxed/play/` | `c1ff260` |
@@ -28,7 +28,7 @@ In one day Unboxed went from a paste-a-repo prototype to a tested, embeddable pr
 
 ## Your local copy
 
-Your new repo is the zip of commit `36b6a17`: the Unboxed files only, not the whole site, plus the Alpine image, a 97-package mirror and a `serve.mjs` that the site repo doesn't have. It is missing the two later commits, the prebuilt binaries and the top-100 report.
+Your new repo started as the zip of commit `36b6a17` (the Unboxed files only, not the whole site, plus a `serve.mjs` that the site repo doesn't have) and has since caught up with the branch's latest commit, `1bf93e0`: the prebuilt binaries and the top-100 report are in, and the mirror is rebuilt (100 Alpine packages plus 4 binaries, the same manifest as the branch).
 
 To run it (Node 18 or later, nothing to install):
 
@@ -40,10 +40,10 @@ To run the smoke tests:
 
 ```sh
 npm i --no-save playwright && npx playwright install chromium
-node scripts/unboxed/smoke.mjs        # 24 checks at 36b6a17
+node scripts/unboxed/smoke.mjs        # 27 checks
 ```
 
-To catch up with the branch, copy `public/unboxed/` and `scripts/unboxed/` from `claude/unkernel-custom-kernels-t9wicu`, then rebuild the mirror with `scripts/unboxed/build-apk.sh` and `scripts/unboxed/build-bin.sh` (about 100 MB of downloads; needs `curl`, `tar`, `python3`, `sha256sum` or `shasum`). The smoke tests then run 27 checks.
+To rebuild the mirror from scratch, run `scripts/unboxed/build-apk.sh` and then `scripts/unboxed/build-bin.sh` (about 100 MB of downloads; needs `curl`, `tar`, `python3` and `sha256sum`).
 
 The standalone repo has its own deploy workflow (`.github/workflows/pages.yaml`, which publishes `public/unboxed/` to GitHub Pages), and `fetch.sh` now looks up the refresh workflow's release snapshots under `lbeckman314/unboxed`. The binary assets are in `.gitignore`, as they were in the site repo.
 

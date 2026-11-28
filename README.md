@@ -9,8 +9,8 @@ Live at <https://lbeckman314.github.io/unboxed/> (the playground is at
 ## Run it
 
 The Alpine image and the package mirror are pinned in
-`scripts/unboxed/assets.lock`, not kept in git. Fetch them once (about 58 MB;
-needs `curl`, `tar`, `python3` and `sha256sum` or `shasum`), then serve:
+`scripts/unboxed/assets.lock`, not kept in git. Fetch them once (about 100 MB;
+needs `curl`, `tar`, `python3` and `sha256sum`), then serve:
 
 ```sh
 scripts/unboxed/fetch.sh
@@ -43,4 +43,5 @@ and the repository settings the workflows need.
 
 Unboxed started on the `claude/unkernel-custom-kernels-t9wicu` branch of
 [lbeckman314/lbeckman314.github.io](https://github.com/lbeckman314/lbeckman314.github.io);
-this repo began as that branch's commit `36b6a17`.
+this repo began as that branch's commit `36b6a17` and was brought up to its
+latest commit, `1bf93e0`.
