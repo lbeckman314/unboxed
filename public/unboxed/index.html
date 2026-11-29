@@ -242,6 +242,7 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
       <div class="term-bar">
         <div id="status" role="status"></div>
         <div class="term-tools" role="toolbar" aria-label="Terminal">
+          <button type="button" id="restart" aria-label="Restart: a fresh machine" title="Restart: a fresh machine">↻</button>
           <button type="button" data-font="-1" aria-label="Smaller text" title="Smaller text">A−</button>
           <button type="button" data-font="1" aria-label="Larger text" title="Larger text">A+</button>
           <button type="button" id="keys-toggle" aria-pressed="false" aria-label="On-screen keys" title="On-screen keys">Keys</button>
@@ -277,7 +278,7 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
   <div class="wrap sec">
     <div class="sechead">
       <h2>A tool, or any repository</h2>
-      <p class="lede">Each starts a fresh machine in the terminal above. A tool is installed and runs a short demo; a repository's files are copied to <code>~/&lt;repo&gt;</code> and you land in a shell inside them. Links work too: <code>?app=htop</code>, <code>?repo=owner/project</code>.</p>
+      <p class="lede">Each runs in the machine above, in a fresh terminal, so what you installed stays (↻ restarts it clean). A tool is installed and runs a short demo; a repository's files are copied to <code>~/&lt;repo&gt;</code> and you land in a shell inside them. Links work too: <code>?app=htop</code>, <code>?repo=owner/project</code>.</p>
     </div>
     <div class="repo">
       <div id="any-repo">

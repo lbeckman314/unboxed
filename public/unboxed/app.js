@@ -51,6 +51,54 @@ done
 rm -f "$sums"
 `;
 
+// Installed in the guest as /usr/local/sbin/apk, ahead of the real one on
+// every PATH (sudo's too). `apk add NAME...` for packages the mirror carries
+// installs them straight from their files, listed with their dependencies in
+// the mirror's closures.txt (scripts/unboxed/resolve.py --closures). Reading
+// Alpine's 20,000-package index takes the emulated CPU about 4 s; this skips
+// it. The files are still Alpine's, signed, and apk checks them. Anything else
+// (other packages, versions, options, del, search...) goes to the real apk.
+const APK_WRAPPER = `#!/bin/sh
+real=/sbin/apk
+[ "$1" = add ] && [ "$(id -u)" = 0 ] || exec "$real" "$@"
+shift
+names= opts=
+for a; do
+  case "$a" in
+    -q|--quiet|-v|--verbose|--no-progress|--progress|--no-cache) opts="$opts $a" ;;
+    -*|*/*|*=*|*'<'*|*'>'*|*'~'*) exec "$real" add "$@" ;;
+    *) names="$names $a" ;;
+  esac
+done
+[ -n "$names" ] || exec "$real" add "$@"
+list=/run/unboxed/closures.txt
+if [ ! -s "$list" ]; then
+  mkdir -p /run/unboxed
+  wget -q -O "$list.part" http://${"pkgs.local"}/${"v3.24"}/closures.txt && mv "$list.part" "$list" || exec "$real" add "$@"
+fi
+have=" $(awk '/^P:/ { p = substr($0, 3) } /^V:/ { printf "%s-%s.apk ", p, substr($0, 3) }' /lib/apk/db/installed) "
+files=
+for n in $names; do
+  line=$(grep "^$n " "$list") || exec "$real" add "$@"
+  for f in \${line#* * }; do
+    case "$have" in *" \${f##*/} "*) ;; *) files="$files $f" ;; esac
+  done
+done
+world=$(cat /etc/apk/world)
+if [ -n "$files" ]; then
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  for f in $(printf '%s\\n' $files | sort -u); do echo "http://${"pkgs.local"}/${"v3.24"}/$f"; done > "$dir/urls"
+  (cd "$dir" && xargs wget -q < urls) || exec "$real" add "$@"
+  # --force-broken-world: an earlier failed install can leave a name in world
+  # that only Alpine's index knows; that mustn't block these files.
+  "$real" add $opts --repositories-file /dev/null --force-broken-world "$dir"/*.apk || exit
+fi
+# apk records file installs pinned, dependencies too; keep its world as
+# "apk add NAME" would leave it: what was asked for, by name.
+{ printf '%s\\n' "$world"; printf '%s\\n' $names; } | grep -v '^$' | sort -u > /etc/apk/world
+`;
+
 // A repository's own linux-arm64 release binary. GitHub's release downloads
 // send no CORS headers, so the guest's http://releases.local/ goes through a
 // small proxy that adds them (worker/: a Cloudflare Worker). On localhost,
@@ -196,18 +244,18 @@ const status = (msg, isError = false) => {
 };
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-let current = null; // the running machine: { vm, pty, disposers }
+let machine = null; // the running machine: { vm, wisp, pty, disposers } (see bootMachine)
 let busy = false;
 
 // Typing goes through here so the key bar's sticky Ctrl and Alt can change the
 // next key: Ctrl then b is tmux's prefix (^B), Alt then x is Esc x.
 const mods = { ctrl: false, alt: false };
 function send(d) {
-  if (!current?.pty) return;
+  if (!machine?.pty) return;
   if (mods.ctrl && d.length === 1 && /[@-_a-z]/i.test(d)) d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
   if (mods.alt) d = `\x1b${d}`;
   if (mods.ctrl || mods.alt) setMod("ctrl", false), setMod("alt", false);
-  current.pty.write(d);
+  machine.pty.write(d);
 }
 function setMod(name, on) {
   mods[name] = on;
@@ -240,7 +288,7 @@ const root = document.documentElement;
 // screen, the key bar, a phone's keyboard, or the text size.
 const refit = () => {
   try { fit.fit(); } catch { return; }
-  current?.pty?.resize(term.cols, term.rows);
+  machine?.pty?.resize(term.cols, term.rows);
 };
 new ResizeObserver(() => requestAnimationFrame(refit)).observe($("term-box"));
 
@@ -482,6 +530,10 @@ async function repoTar(repo, have, req) {
 // or not. apk checks each one against the signed index either way.
 async function mirror(req) {
   const path = new URL(req.url).pathname;
+  if (req.method === "GET" && !req.headers.has("range") && prefetched.has(path)) {
+    const body = await prefetched.get(path);
+    if (body) return new Response(body.slice(0), { headers: { "content-type": "application/octet-stream" } });
+  }
   const headers = {};
   for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) if (req.headers.has(h)) headers[h] = req.headers.get(h);
   const res = await fetch(PKG_BASE.replace(/\/+$/, "") + path, { method: req.method, headers });
@@ -491,27 +543,141 @@ async function mirror(req) {
   return res;
 }
 
+// What each mirrored package needs (closures.txt), read once. While Linux
+// boots, the page downloads the files a launch will install, and mirror()
+// hands them to the guest from memory: the downloads overlap the boot instead
+// of following it.
+let closuresP = null;
+const closures = () => closuresP ??= fetch(`${PKG_BASE}${ALPINE}/closures.txt`)
+  .then((r) => (r.ok ? r.text() : ""))
+  .then((t) => new Map(t.split("\n").filter(Boolean).map((l) => {
+    const [name, bytes, ...files] = l.split(" ");
+    return [name, { bytes: +bytes, files }];
+  })))
+  .catch(() => new Map());
+const prefetched = new Map(); // "/v3.24/main/aarch64/x.apk" -> Promise<ArrayBuffer | null>
+let prefetchedBytes = 0;
+async function prefetch(names) {
+  const map = await closures();
+  for (const n of names) {
+    for (const f of map.get(n)?.files ?? []) {
+      const path = `/${ALPINE}/${f}`;
+      if (prefetched.has(path) || prefetchedBytes > (96 << 20)) continue;
+      prefetched.set(path, fetch(PKG_BASE.replace(/\/+$/, "") + path)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((b) => { prefetchedBytes += b?.byteLength ?? 0; return b; })
+        .catch(() => null));
+    }
+  }
+}
+
 // ---- Booting ---------------------------------------------------------------
 
 
-async function stopCurrent() {
-  if (!current) return;
-  for (const d of current.disposers) try { d(); } catch {}
-  try { await current.vm.stop?.(); } catch {}
-  current = null;
+// ---- The machine -----------------------------------------------------------
+// One machine per page. It boots once (on load, or for the first tool or repo),
+// with the kernel compiled once per tab; every tool or repo after that runs in
+// the same machine, in a fresh terminal, so picking one takes a second instead
+// of a boot. Restart (or a different Wisp proxy) gives a fresh machine.
+
+let kernelP = null;   // the compiled kernel, shared by every boot in this tab
+let active = { repo: null, files: null }; // what http://repo.local/ serves
+let mounts = 0;
+
+// The kernel compiles while it streams in, and the CDN doesn't always say how
+// big it is: unkernel.wasm in this release is 10.8 MB.
+function linuxProgress(p) {
+  const mb = (n) => (n / 1048576).toFixed(1);
+  if (p.stage === "download" && p.what === "kernel" && !p.done) status(`Downloading Linux: ${mb(p.loaded)} of ${mb(p.total || 11328192)} MB…`);
 }
 
-// spec: { label, repo?: {owner,name,ref}, paths?, release?, pkgs?, bins?, setup?, run?, tip? }
-async function launch(spec) {
-  if (busy) return;
+async function bootMachine(sdkP, wisp) {
+  status("Starting Linux…");
+  const sdk = await sdkP;
+  const support = await sdk.checkSupport();
+  if (!support.ok) throw new Error(`This browser can't run unkernel: ${support.problems.join("; ")}`);
+  kernelP ??= sdk.loadKernelModule(sdk.bundledKernelUrl, { what: "kernel", onProgress: linuxProgress })
+    .catch((err) => { kernelP = null; throw err; });
+  const kernel = await kernelP;
+  status("Booting Linux…");
+  const vm = await sdk.createKernel({
+    kernel,
+    distro: DISTRO,
+    memoryMiB: 512,
+    net: sdk.fetchRoutes(wisp ? sdk.wispBackend(wisp) : undefined, {
+      [PKG_HOST]: mirror,
+      ...(RELEASES ? { [REL_HOST]: RELEASES } : {}),
+      [REPO_HOST]: (req) => (active.repo ? repoTar(active.repo, active.files, req) : new Response("No repository is open\n", { status: 404 })),
+    }),
+  });
+  const m = { vm, wisp, pty: null, disposers: [] };
+  vm.exited?.then(() => { if (machine === m) machine = null; });
+
+  // apk: the hosted packages, then (with a network) Alpine's own mirror.
+  const repos = [`http://${PKG_HOST}/${ALPINE}/main`, `http://${PKG_HOST}/${ALPINE}/community`];
+  if (wisp) repos.push(`https://dl-cdn.alpinelinux.org/alpine/${ALPINE}/main`, `https://dl-cdn.alpinelinux.org/alpine/${ALPINE}/community`);
+  const prep = [
+    `printf '%s\\n' ${repos.map(shq).join(" ")} > /etc/apk/repositories`,
+    `mkdir -p /usr/local/sbin && printf '%s' ${shq(APK_WRAPPER)} > /usr/local/sbin/apk && chmod 755 /usr/local/sbin/apk`,
+    "/usr/local/sbin/apk add -q zsh oh-my-zsh",
+    `[ -f /home/user/.zshrc ] || { printf '%s' ${shq(ZSHRC)} > /home/user/.zshrc && chown user:user /home/user/.zshrc; }`,
+    `printf '%s' ${shq(UNBOXED_GET)} > /usr/local/bin/unboxed-get`,
+    `printf '%s' ${shq(UNBOXED_RELEASE)} > /usr/local/bin/unboxed-release`,
+    `printf '%s' ${shq(UNBOXED_CLONE)} > /usr/local/bin/unboxed-clone`,
+    "chmod 755 /usr/local/bin/unboxed-get /usr/local/bin/unboxed-release /usr/local/bin/unboxed-clone",
+    "mkdir -p /etc/unboxed",
+  ];
+  const r = await vm.exec("sh", ["-c", prep.join(" && ")], { user: "root" });
+  if (r.exitCode !== 0) {
+    try { await vm.stop?.(); } catch {}
+    throw new Error(`Setting up the guest failed: ${r.stderr || r.stdout}`);
+  }
+  return m;
+}
+
+// Hang up the terminal's program (and its shell) but keep the machine.
+function endTerminal() {
+  if (!machine) return;
+  for (const d of machine.disposers) try { d(); } catch {}
+  machine.disposers = [];
+  try { machine.pty?.close(); } catch {}
+  machine.pty = null;
+}
+
+async function stopMachine() {
+  if (!machine) return;
+  endTerminal();
+  const { vm } = machine;
+  machine = null;
+  try { await vm.stop?.(); } catch {}
+}
+
+// A click while Linux boots isn't dropped: the latest one runs next.
+let queued = null;
+
+// spec: { label, repo?: {owner,name,ref}, paths?, release?, pkgs?, bins?, setup?, run?, tip?, focus? }
+async function launch(spec, { fresh = false } = {}) {
+  if (busy) {
+    queued = [spec, { fresh }];
+    status(`${spec.label} is next, once Linux is ready…`);
+    return;
+  }
   busy = true;
   $("go").disabled = true;
   try {
-    await stopCurrent();
+    const wisp = wispUrl();
+    if (machine && (fresh || machine.wisp !== wisp)) await stopMachine();
+    endTerminal();
     term.reset();
     if (!EMBED && spec.focus !== false) $("term-box").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
-    const sdk = import(UNKERNEL);
+    // Booting, the packages a launch installs, and a repo's files all download
+    // at once.
+    const sdkP = import(UNKERNEL);
+    prefetch([...(machine ? [] : ["zsh", "oh-my-zsh"]), ...(spec.pkgs ?? [])]);
+    const bootP = machine ? Promise.resolve(machine) : bootMachine(sdkP, wisp);
+    bootP.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
+
     // A repo's files are downloaded only when something needs them: its
     // .unkernel.sh, a command to run in it, or no release binary to install
     // instead. Otherwise unboxed-clone fetches them on request.
@@ -525,48 +691,13 @@ async function launch(spec) {
       [files, release] = await Promise.all([downloadRepo(spec.repo, spec.paths), spec.release ? findRelease(spec.repo) : null]);
     }
 
-    status("Starting Linux…");
-    const { createKernel, checkSupport, wispBackend, fetchRoutes } = await sdk;
-    const support = await checkSupport();
-    if (!support.ok) throw new Error(`This browser can't run unkernel: ${support.problems.join("; ")}`);
+    if (!machine) status("Starting Linux…");
+    machine = await bootP;
+    const { vm } = machine;
+    active = { repo: spec.repo ?? null, files };
 
-    const wisp = wispUrl();
-    const vm = await createKernel({
-      distro: DISTRO,
-      memoryMiB: 512,
-      net: fetchRoutes(wisp ? wispBackend(wisp) : undefined, {
-        [PKG_HOST]: mirror,
-        ...(RELEASES ? { [REL_HOST]: RELEASES } : {}),
-        ...(spec.repo ? { [REPO_HOST]: (req) => repoTar(spec.repo, files, req) } : {}),
-      }),
-      mounts: files ? { "/mnt/repo": { fs: files.tree, readOnly: true } } : undefined,
-      onProgress: (p) => {
-        // The kernel compiles while it streams in, and the CDN doesn't always
-        // say how big it is: unkernel.wasm in this release is 10.8 MB.
-        const mb = (n) => (n / 1048576).toFixed(1);
-        if (p.stage === "download" && p.what === "kernel" && !p.done) {
-          status(`Downloading Linux: ${mb(p.loaded)} of ${mb(p.total || 11328192)} MB…`);
-        } else if (p.stage === "compiled") {
-          status("Booting Linux…");
-        }
-      },
-    });
-    current = { vm, disposers: [] };
-
-    // apk: the hosted packages, then (with a network) Alpine's own mirror.
-    const repos = [`http://${PKG_HOST}/${ALPINE}/main`, `http://${PKG_HOST}/${ALPINE}/community`];
-    if (wisp) repos.push(`https://dl-cdn.alpinelinux.org/alpine/${ALPINE}/main`, `https://dl-cdn.alpinelinux.org/alpine/${ALPINE}/community`);
     const dir = files ? `/home/user/${spec.repo.name}` : "/home/user";
-    const prep = [
-      `printf '%s\\n' ${repos.map(shq).join(" ")} > /etc/apk/repositories`,
-      "apk add -q zsh oh-my-zsh",
-      `[ -f /home/user/.zshrc ] || { printf '%s' ${shq(ZSHRC)} > /home/user/.zshrc && chown user:user /home/user/.zshrc; }`,
-      `printf '%s' ${shq(UNBOXED_GET)} > /usr/local/bin/unboxed-get`,
-      `printf '%s' ${shq(UNBOXED_RELEASE)} > /usr/local/bin/unboxed-release`,
-      `printf '%s' ${shq(UNBOXED_CLONE)} > /usr/local/bin/unboxed-clone`,
-      "chmod 755 /usr/local/bin/unboxed-get /usr/local/bin/unboxed-release /usr/local/bin/unboxed-clone",
-      "mkdir -p /etc/unboxed",
-    ];
+    const prep = ["rm -f /etc/unboxed/repo /etc/unboxed/release /etc/unboxed/installed"];
     if (spec.repo) prep.push(`printf '%s' ${shq(`OWNER=${shq(spec.repo.owner)}\nNAME=${shq(spec.repo.name)}\n`)} > /etc/unboxed/repo`);
     if (release) {
       const conf = Object.entries({
@@ -575,14 +706,19 @@ async function launch(spec) {
       }).map(([k, v]) => `${k}=${shq(v)}\n`).join("");
       prep.push(`printf '%s' ${shq(conf)} > /etc/unboxed/release`);
     }
+    let mount = null;
     if (files) {
+      status(`Copying ${files.count} files into the machine…`);
+      const at = `/mnt/repo-${++mounts}`;
+      mount = await vm.mount(at, files.tree, { readOnly: true });
       prep.push(
-        `rm -rf ${shq(dir)}`, `cp -r /mnt/repo ${shq(dir)}`, `cd ${shq(dir)}`,
+        `rm -rf ${shq(dir)}`, `cp -r ${at} ${shq(dir)}`, `cd ${shq(dir)}`,
         ...files.execs.map((p) => `chmod +x ${shq(p)}`),
         `chown -R user:user ${shq(dir)}`,
       );
     }
     const r = await vm.exec("sh", ["-c", prep.join(" && ")], { user: "root" });
+    try { await mount?.unmount(); } catch {}
     if (r.exitCode !== 0) throw new Error(`Setting up the guest failed: ${r.stderr || r.stdout}`);
 
     const say = (text, color = "1;34") => `printf '\\033[${color}m%s\\033[0m\\n' ${shq(text)}`;
@@ -616,11 +752,12 @@ async function launch(spec) {
     const pty = await vm.spawn("sh", ["-c", `${lines.join("; ")}; exec zsh -l`], {
       cwd: dir, cols: term.cols, rows: term.rows,
     });
-    current.pty = pty;
+    const m = machine;
+    m.pty = pty;
     const sub = term.onData((d) => send(d));
-    current.disposers.push(() => sub.dispose());
+    m.disposers.push(() => sub.dispose());
     pty.output.pipeTo(new WritableStream({ write: (b) => term.write(b) })).catch(() => {});
-    pty.ended.then(() => { if (current?.vm === vm) status("The shell exited. Pick something to start again."); });
+    pty.ended.then(() => { if (m.pty === pty) status("The shell exited. Pick something, or ↻ for a fresh machine."); });
 
     status(`Running ${spec.label}${wisp ? "" : " (no internet)"}.`);
     if (spec.focus !== false) term.focus();
@@ -630,6 +767,11 @@ async function launch(spec) {
   } finally {
     busy = false;
     $("go").disabled = false;
+    if (queued) {
+      const [next, opts] = queued;
+      queued = null;
+      launch(next, opts);
+    }
   }
 }
 
@@ -655,7 +797,6 @@ function select(id) {
 }
 
 function openApp(app) {
-  if (busy) return;
   select(app.id);
   if (!EMBED) history.replaceState(null, "", `?app=${encodeURIComponent(app.id)}${wispParam()}`);
   const files = app.files ? { repo: { ...parseRepo(app.files.repo), ref: app.files.ref ?? "" }, paths: app.files.paths } : {};
@@ -669,7 +810,6 @@ function wispParam() {
 
 $("form").addEventListener("submit", (e) => {
   e.preventDefault();
-  if (busy) return;
   let repo;
   try { repo = parseRepo($("repo").value); } catch (err) { return status(err.message, true); }
   if ($("ref").value.trim()) repo.ref = $("ref").value.trim();
@@ -700,6 +840,7 @@ const SHELL = {
   tip: "Type away: try ls /, uname -a, or sudo apk add htop && htop. Or pick a tool or repository below.",
   focus: false, // don't pull the page's focus (or a phone's keyboard) on load
 };
+$("restart").addEventListener("click", () => launch({ ...SHELL, focus: true }, { fresh: true }));
 if (EMBED && start) {
   const label = linked ? linked.title : q.get("repo");
   $("embed-title").textContent = `unboxed · ${label}`;

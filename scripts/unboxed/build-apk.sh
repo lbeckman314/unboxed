@@ -30,6 +30,11 @@ pkgs=$(grep -v '^#' "$here/packages.txt")
 python3 -I "$here/resolve.py" "$idx" "$here/installed.txt" $pkgs | while read -r repo name ver _size; do
   curl -sSfo "$out/$ALPINE/$repo/$ARCH/$name-$ver.apk" "$MIRROR/$ALPINE/$repo/$ARCH/$name-$ver.apk"
 done
+# closures.txt: what `apk add NAME` needs for each mirrored package, so the
+# guest's apk wrapper (public/unboxed/app.js) installs straight from these files
+# instead of reading Alpine's index, which takes the emulated CPU about 4 s.
+# shellcheck disable=SC2086
+python3 -I "$here/resolve.py" --closures "$idx" "$here/installed.txt" $pkgs > "$out/$ALPINE/closures.txt"
 # The manifest is committed, so a refresh's pull request shows which packages changed.
 (cd "$out/$ALPINE" && find . -name '*.apk' | sed 's#^\./##; s#/'"$ARCH"'/#/#' | LC_ALL=C sort) > "$here/apk-manifest.txt"
 echo "$(wc -l < "$here/apk-manifest.txt") packages, $(du -sh "$out" | cut -f1) in $out"
