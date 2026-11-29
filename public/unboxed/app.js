@@ -1,0 +1,644 @@
+// The live terminal on the Unboxed page: the shelf, any public repo, embed
+// mode (?embed=1). Linux boots on load, into a plain shell, or straight into
+// the tool (?app=) or repo (?repo=) a link names; embedded, it waits for a click.
+import { CATALOG } from "./play/catalog.js";
+
+// The kernel, the distro image and the packages must all match: unkernel
+// 0.2.0-261127 boots Alpine 3.24.
+const UNKERNEL = "https://cdn.jsdelivr.net/npm/unkernel@0.2.0-261127-3b71fa5/dist/web.mjs";
+// The image and the package mirror live in play/ (scripts/unboxed/fetch.sh puts them there).
+const DISTRO = new URL("play/alpine.erofs", import.meta.url).href;
+// The guest reaches the hosted packages as http://pkgs.local/, which the page
+// answers with fetch() (same origin, so no CORS and no proxy needed).
+const PKG_HOST = "pkgs.local";
+const PKG_BASE = new URL("play/apk/", import.meta.url).href;
+const ALPINE = "v3.24";
+
+const LIMITS = { files: 3000, bytes: 64 << 20, file: 16 << 20 };
+
+// Everyone lands in zsh with Oh My Zsh (Alpine's zsh and oh-my-zsh packages,
+// from the mirror). A tool's demo or a repo's .unkernel.sh still runs in sh.
+const ZSHRC = `export ZSH=/usr/share/oh-my-zsh
+ZSH_THEME=robbyrussell
+DISABLE_AUTO_UPDATE=true
+ZSH_DISABLE_COMPFIX=true
+zstyle ':omz:update' mode disabled
+plugins=(git)
+source $ZSH/oh-my-zsh.sh
+`;
+
+// Installed in the guest as /usr/local/bin/unboxed-get: prebuilt binaries
+// (tools Alpine doesn't package) from the page's mirror, each checked against
+// the mirror's SHA256SUMS. `sudo unboxed-get glow`, or `unboxed-get -o FILE NAME`
+// to save a data file somewhere instead. scripts/unboxed/binaries.lock lists them.
+const UNBOXED_GET = `#!/bin/sh
+set -e
+base=http://${"pkgs.local"}/bin
+dest=
+if [ "$1" = -o ]; then dest=$2; shift 2; fi
+[ $# -gt 0 ] || { echo "usage: unboxed-get [-o FILE] NAME..." >&2; exit 2; }
+sums=$(mktemp)
+wget -q -O "$sums" "$base/SHA256SUMS"
+for name; do
+  sum=$(awk -v n="$name" '$2 == n { print $1 }' "$sums")
+  [ -n "$sum" ] || { echo "unboxed-get: $name is not in the mirror" >&2; exit 1; }
+  tmp=$(mktemp)
+  wget -q -O "$tmp" "$base/$name"
+  echo "$sum  $tmp" | sha256sum -c -s - || { echo "unboxed-get: checksum mismatch for $name" >&2; exit 1; }
+  if [ -n "$dest" ]; then mv "$tmp" "$dest"; else chmod 755 "$tmp"; mv "$tmp" "/usr/local/bin/$name"; fi
+  echo "installed $name"
+done
+rm -f "$sums"
+`;
+
+// A repository's own linux-arm64 release binary. GitHub's release downloads
+// send no CORS headers, so the guest's http://releases.local/ goes through a
+// small proxy that adds them (worker/: a Cloudflare Worker). On localhost,
+// serve.mjs runs the same code at /releases/; ?releases=URL picks another.
+// Without one, repos get no release binaries.
+// The deployed Worker: set this to its URL after `npx wrangler deploy` in worker/.
+const RELEASES_DEPLOYED = "https://unboxed-releases.lbeckman314.workers.dev";
+const REL_HOST = "releases.local";
+// A repo with no .unkernel.sh installs its release binary on its own when it's
+// at most this big; a bigger one waits for someone to run unboxed-release.
+const AUTO_RELEASE_BYTES = 20 << 20;
+const RELEASES = (new URLSearchParams(location.search).get("releases")
+  ?? (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? new URL("/releases/", location.origin).href : RELEASES_DEPLOYED)
+).trim().replace(/\/+$/, "");
+
+// Installed in the guest as /usr/local/bin/unboxed-release. The page picks the
+// asset and writes /etc/unboxed/release; nothing downloads until someone runs
+// it (or the repo's .unkernel.sh does), since release binaries can be large.
+const UNBOXED_RELEASE = `#!/bin/sh
+set -e
+conf=/etc/unboxed/release
+[ -f "$conf" ] || { echo "unboxed-release: no linux-arm64 release binary was found for this repository" >&2; exit 1; }
+. "$conf"
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+echo "Downloading $ASSET ($TAG, $SIZE_MB MB)"
+wget -O "$work/$ASSET" "$URL"
+if [ -n "$SHA256" ]; then
+  echo "$SHA256  $work/$ASSET" | sha256sum -c -s - || { echo "unboxed-release: checksum mismatch for $ASSET" >&2; exit 1; }
+else
+  echo "unboxed-release: the release publishes no checksum for $ASSET, so it is not verified" >&2
+fi
+mkdir "$work/x"
+cd "$work/x"
+case "$ASSET" in
+  *.tar.gz|*.tgz) tar xzf "../$ASSET" ;;
+  *.tar.xz|*.txz) tar xJf "../$ASSET" ;;
+  *.tar.bz2|*.tbz|*.tbz2) tar xjf "../$ASSET" ;;
+  *.tar) tar xf "../$ASSET" ;;
+  *.zip) unzip -q "../$ASSET" ;;
+  *.gz) gunzip -c "../$ASSET" > "$NAME" ;;
+  *) mv "../$ASSET" "$NAME" ;;
+esac
+rm -f "../$ASSET"
+found= glibc=
+for f in $(find . -type f); do
+  [ "$(head -c 4 "$f" | tail -c 3)" = ELF ] || continue
+  if grep -q ld-linux-aarch64 "$f"; then glibc=1; fi
+  chmod 755 "$f"
+  mv "$f" "/usr/local/bin/$(basename "$f")"
+  found="$found $(basename "$f")"
+done
+[ -n "$found" ] || { echo "unboxed-release: no program found in $ASSET" >&2; exit 1; }
+if [ -n "$glibc" ]; then apk add -q gcompat; fi
+printf '%s\\n' $found > /etc/unboxed/installed
+echo "installed$found"
+`;
+
+// Installed in the guest as /usr/local/bin/unboxed-clone. A repo opened for its
+// release binary isn't downloaded; this copies its files in when someone wants
+// them, from http://repo.local/repo.tar, which the page builds on request.
+const REPO_HOST = "repo.local";
+const UNBOXED_CLONE = `#!/bin/sh
+set -e
+. /etc/unboxed/repo 2>/dev/null || { echo "unboxed-clone: no repository is open here" >&2; exit 1; }
+dest=\${1:-$HOME/$NAME}
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+echo "Fetching $OWNER/$NAME"
+wget -q -O "$tmp" http://${"repo.local"}/repo.tar || { echo "unboxed-clone: could not fetch $OWNER/$NAME" >&2; exit 1; }
+mkdir -p "$dest"
+tar xf "$tmp" -C "$dest"
+echo "$(find "$dest" -type f | wc -l) files in $dest"
+`;
+
+// eget-style: the linux arm64 asset, preferring static or musl builds and
+// tarballs; packages, signatures and checksum files never match.
+function pickAsset(assets) {
+  const best = assets
+    .filter((a) => /linux/i.test(a.name) && /(?:^|[^a-z0-9])(arm64|aarch64|armv8)(?:[^a-z0-9]|$)/i.test(a.name))
+    .filter((a) => /\.(tar\.gz|tgz|tar\.xz|txz|tar\.bz2|tbz2?|tar|zip|gz)$/i.test(a.name) || !/\.[a-z][a-z0-9]{0,7}$/i.test(a.name))
+    .filter((a) => !/sha\d+|checksum|sbom|\.sig$|\.pem$/i.test(a.name))
+    .map((a) => ({ a, score: 4 * /musl/i.test(a.name) + 3 * /static/i.test(a.name) - /gnu|glibc/i.test(a.name) + /\.(tar\.gz|tgz)$/i.test(a.name) }))
+    .sort((x, y) => y.score - x.score || x.a.size - y.a.size)[0];
+  return best?.a;
+}
+
+// The asset's SHA-256: GitHub's own digest, else the release's checksum file.
+async function assetSha256(asset, assets) {
+  const digest = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? "");
+  if (digest) return digest[1];
+  const file = assets.find((a) => a.name === `${asset.name}.sha256`) ?? assets.find((a) => /(checksums?|sha256sums?)(\.txt)?$/i.test(a.name));
+  if (!file) return "";
+  try {
+    const res = await fetch(RELEASES + new URL(file.browser_download_url).pathname);
+    if (!res.ok) return "";
+    for (const line of (await res.text()).split("\n")) {
+      const m = /^([0-9a-f]{64})(?:\s+\*?(\S+))?\s*$/i.exec(line.trim());
+      if (m && (!m[2] || m[2].split("/").pop() === asset.name)) return m[1].toLowerCase();
+    }
+  } catch {}
+  return "";
+}
+
+async function findRelease({ owner, name }) {
+  if (!RELEASES) return null;
+  try {
+    const rel = await cached(`release:${owner}/${name}`, 10, () => getJson(`https://api.github.com/repos/${owner}/${name}/releases/latest`));
+    const asset = pickAsset(rel.assets ?? []);
+    if (!asset) return null;
+    const url = new URL(asset.browser_download_url);
+    if (url.host !== "github.com") return null;
+    return {
+      name, tag: rel.tag_name, asset: asset.name, size: asset.size,
+      sha256: await assetSha256(asset, rel.assets), url: `http://${REL_HOST}${url.pathname}`,
+    };
+  } catch (err) {
+    console.warn("No release binary:", err.message);
+    return null;
+  }
+}
+
+const $ = (id) => document.getElementById(id);
+const EMBED = new URLSearchParams(location.search).get("embed") === "1";
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  const full = new URL(location.href);
+  full.searchParams.delete("embed");
+  $("embed-open").href = full.href;
+}
+const status = (msg, isError = false) => {
+  $("status").textContent = msg;
+  $("status").classList.toggle("error", isError);
+};
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+// Typing goes through here so the key bar's sticky Ctrl can turn the next
+// letter into its control code (Ctrl then b is tmux's prefix, ^B).
+let ctrlArmed = false;
+function send(d) {
+  if (!current?.pty) return;
+  if (ctrlArmed && d.length === 1 && /[@-_a-z]/i.test(d)) {
+    d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
+    setCtrl(false);
+  }
+  current.pty.write(d);
+}
+function setCtrl(on) {
+  ctrlArmed = on;
+  document.querySelector("[data-ctrl]").setAttribute("aria-pressed", String(on));
+}
+for (const b of document.querySelectorAll("#keys button")) {
+  // pointerdown + preventDefault keeps focus (and the phone's keyboard) on the terminal
+  b.addEventListener("pointerdown", (e) => e.preventDefault());
+  b.addEventListener("click", () => {
+    if (b.hasAttribute("data-ctrl")) setCtrl(!ctrlArmed);
+    else send(JSON.parse(`"${b.dataset.seq.replace(/\\x/g, "\\u00")}"`));
+    term.focus();
+  });
+}
+
+const term = new Terminal({
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  fontSize: 14, cursorBlink: true,
+  theme: { background: getComputedStyle(document.documentElement).getPropertyValue("--term").trim() || "#1e1e2e" },
+});
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open($("term"));
+fit.fit();
+
+// ---- Repository fetching -------------------------------------------------
+
+function parseRepo(input) {
+  const s = input.trim().replace(/\.git$/, "").replace(/\/+$/, "");
+  const m = s.match(/^(?:https?:\/\/)?(?:www\.)?(?:github\.com\/)?([\w.-]+)\/([\w.-]+)(?:\/tree\/([^?#]+))?$/);
+  if (!m) throw new Error("Enter a repository as owner/repo or a github.com URL.");
+  return { owner: m[1], name: m[2], ref: m[3] ? decodeURIComponent(m[3]) : "" };
+}
+
+// GitHub's API allows 60 requests an hour per network without a token. When
+// it refuses, this says until when, so the error can too.
+let apiLimitedUntil = 0;
+
+async function getJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") {
+      apiLimitedUntil = +res.headers.get("x-ratelimit-reset") * 1000 || Date.now() + 3600e3;
+    }
+    throw new Error(`${res.status} ${res.statusText} from ${new URL(url).host}`);
+  }
+  return res.json();
+}
+
+// Answers kept for a while in this tab, so opening the same repo again (or
+// reloading) doesn't spend the API's hourly allowance.
+async function cached(key, minutes, fn) {
+  const k = `unboxed:${key}`;
+  try {
+    const hit = JSON.parse(sessionStorage.getItem(k));
+    if (hit && Date.now() - hit.at < minutes * 60e3) return hit.value;
+  } catch {}
+  const value = await fn();
+  try { sessionStorage.setItem(k, JSON.stringify({ at: Date.now(), value })); } catch {}
+  return value;
+}
+
+// The file list, with executable bits. GitHub's API first (it knows file
+// modes; two requests); jsDelivr's when the API refuses.
+function listFiles(repo) {
+  return cached(`files:${repo.owner}/${repo.name}@${repo.ref || "HEAD"}`, 10, () => listFilesNow(repo));
+}
+
+async function listFilesNow({ owner, name, ref }) {
+  try {
+    // HEAD is the default branch, so no separate request to look it up.
+    const commit = await getJson(`https://api.github.com/repos/${owner}/${name}/commits/${encodeURIComponent(ref || "HEAD")}`);
+    const sha = commit.sha;
+    const tree = await getJson(`https://api.github.com/repos/${owner}/${name}/git/trees/${sha}?recursive=1`);
+    if (tree.truncated) throw new Error("This repository is too large to open here.");
+    const files = tree.tree
+      .filter((e) => e.type === "blob" && e.mode !== "120000") // skip symlinks
+      .map((e) => ({ path: e.path, size: e.size, exec: e.mode === "100755" }));
+    return { sha, files };
+  } catch (err) {
+    if (/too large/.test(err.message)) throw err;
+    console.warn("GitHub API failed, trying jsDelivr:", err);
+  }
+  // jsDelivr's HEAD is the default branch too, whatever it is called.
+  const at = ref || "HEAD";
+  try {
+    const data = await getJson(`https://data.jsdelivr.com/v1/packages/gh/${owner}/${name}@${encodeURIComponent(at)}?structure=flat`);
+    if (data.files?.length) {
+      return { sha: at, files: data.files.map((f) => ({ path: f.name.replace(/^\//, ""), size: f.size, exec: null })) };
+    }
+  } catch (err) {
+    console.warn(`jsDelivr ${at}:`, err);
+  }
+  if (apiLimitedUntil > Date.now()) {
+    const when = new Date(apiLimitedUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    throw new Error(`GitHub's API allows 60 requests an hour from your network without signing in, and they're used up until ${when}; jsDelivr couldn't list ${owner}/${name}${ref ? ` at ${ref}` : ""} either. Try again after ${when}.`);
+  }
+  throw new Error(`Could not read ${owner}/${name}${ref ? ` at ${ref}` : ""}. Is it a public repository?`);
+}
+
+async function fetchFile({ owner, name }, sha, path) {
+  const enc = path.split("/").map(encodeURIComponent).join("/");
+  const urls = [
+    `https://cdn.jsdelivr.net/gh/${owner}/${name}@${sha}/${enc}`,
+    `https://raw.githubusercontent.com/${owner}/${name}/${sha}/${enc}`,
+  ];
+  let last;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return new Uint8Array(await res.arrayBuffer());
+      last = new Error(`${res.status} for ${path}`);
+    } catch (err) { last = err; }
+  }
+  throw last;
+}
+
+async function downloadRepo(repo, paths) {
+  const label = `${repo.owner}/${repo.name}`;
+  status(`Listing ${label}…`);
+  const { sha, files } = await listFiles(repo);
+  const inPaths = (p) => !paths || paths.some((x) => x.endsWith("/") ? p.startsWith(x) : p === x);
+  const wanted = files.filter((f) => inPaths(f.path) && f.size <= LIMITS.file);
+  const skipped = files.filter((f) => inPaths(f.path)).length - wanted.length;
+  if (wanted.length > LIMITS.files) throw new Error(`${wanted.length} files is more than Unboxed takes (${LIMITS.files}).`);
+  const total = wanted.reduce((n, f) => n + f.size, 0);
+  if (total > LIMITS.bytes) throw new Error(`${(total / 1048576).toFixed(0)} MB is more than Unboxed takes (${LIMITS.bytes / 1048576} MB).`);
+
+  const tree = {};
+  const execs = [];
+  let done = 0, i = 0;
+  const worker = async () => {
+    while (i < wanted.length) {
+      const f = wanted[i++];
+      const bytes = await fetchFile(repo, sha, f.path);
+      if (f.exec ?? (bytes[0] === 0x23 && bytes[1] === 0x21)) execs.push(f.path); // mode, else "#!"
+      const parts = f.path.split("/");
+      let dir = tree;
+      for (const p of parts.slice(0, -1)) dir = dir[p] ??= {};
+      dir[parts.at(-1)] = bytes;
+      status(`Downloading ${label}: ${++done} of ${wanted.length} files…`);
+    }
+  };
+  await Promise.all(Array.from({ length: 24 }, worker));
+  return { sha, tree, execs, count: wanted.length, skipped };
+}
+
+// Does the repo have a .unkernel.sh? One plain request, not a listing. When it
+// can't tell, it says yes: the download that follows finds out for sure.
+async function hasUnkernelSh({ owner, name, ref }) {
+  const at = (ref || "HEAD").split("/").map(encodeURIComponent).join("/");
+  for (const url of [`https://raw.githubusercontent.com/${owner}/${name}/${at}/.unkernel.sh`,
+                     `https://cdn.jsdelivr.net/gh/${owner}/${name}@${at}/.unkernel.sh`]) {
+    try {
+      const res = await fetch(url, { method: "HEAD" });
+      if (res.ok) return true;
+      if (res.status === 404) return false;
+    } catch {}
+  }
+  return true;
+}
+
+// A ustar archive of a downloaded repo (directories, files, executable bits),
+// for unboxed-clone.
+function tarball(tree, execs) {
+  const enc = new TextEncoder(), exec = new Set(execs), out = [];
+  const field = (h, at, len, text) => h.set(enc.encode(text).slice(0, len), at);
+  const oct = (n, len) => n.toString(8).padStart(len - 1, "0") + "\0";
+  const add = (path, data, dir) => {
+    let name = path, prefix = "";
+    if (enc.encode(name).length > 100) {
+      const cut = path.lastIndexOf("/", 155);
+      if (cut < 0 || enc.encode(path.slice(cut + 1)).length > 100) return; // too long for ustar: skip it
+      prefix = path.slice(0, cut); name = path.slice(cut + 1);
+    }
+    const h = new Uint8Array(512);
+    field(h, 0, 100, name);
+    field(h, 100, 8, oct(dir || exec.has(path) ? 0o755 : 0o644, 8));
+    field(h, 108, 8, oct(0, 8)); field(h, 116, 8, oct(0, 8));
+    field(h, 124, 12, oct(dir ? 0 : data.length, 12));
+    field(h, 136, 12, oct(Math.floor(Date.now() / 1000), 12));
+    field(h, 148, 8, "        ");
+    h[156] = dir ? 0x35 : 0x30; // '5' directory, '0' file
+    field(h, 257, 8, "ustar\x0000");
+    field(h, 345, 155, prefix);
+    field(h, 148, 8, oct(h.reduce((a, b) => a + b, 0), 7) + " ");
+    out.push(h);
+    if (!dir) out.push(data, new Uint8Array((512 - (data.length % 512)) % 512));
+  };
+  const walk = (node, at) => {
+    for (const [k, v] of Object.entries(node)) {
+      const path = at ? `${at}/${k}` : k;
+      if (v instanceof Uint8Array) add(path, v, false);
+      else { add(`${path}/`, null, true); walk(v, path); }
+    }
+  };
+  walk(tree, "");
+  out.push(new Uint8Array(1024));
+  return new Blob(out);
+}
+
+// http://repo.local/repo.tar, for unboxed-clone: the files already downloaded,
+// or a download now.
+async function repoTar(repo, have, req) {
+  if (new URL(req.url).pathname !== "/repo.tar") return new Response("Not found\n", { status: 404 });
+  try {
+    const f = have ?? await downloadRepo(repo);
+    status(`Copied ${f.count} files of ${repo.owner}/${repo.name} into the machine.`);
+    return new Response(tarball(f.tree, f.execs), { headers: { "content-type": "application/x-tar" } });
+  } catch (err) {
+    status(err.message, true);
+    return new Response(`${err.message}\n`, { status: 502 });
+  }
+}
+
+// ---- Booting ---------------------------------------------------------------
+
+let current = null; // { vm, disposers }
+let busy = false;
+
+async function stopCurrent() {
+  if (!current) return;
+  for (const d of current.disposers) try { d(); } catch {}
+  try { await current.vm.stop?.(); } catch {}
+  current = null;
+}
+
+// spec: { label, repo?: {owner,name,ref}, paths?, release?, pkgs?, bins?, setup?, run?, tip? }
+async function launch(spec) {
+  if (busy) return;
+  busy = true;
+  $("go").disabled = true;
+  try {
+    await stopCurrent();
+    term.reset();
+    if (!EMBED && spec.focus !== false) $("term-box").scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+    const sdk = import(UNKERNEL);
+    // A repo's files are downloaded only when something needs them: its
+    // .unkernel.sh, a command to run in it, or no release binary to install
+    // instead. Otherwise unboxed-clone fetches them on request.
+    let files = null, release = null;
+    if (spec.repo && spec.release && !spec.run) {
+      status(`Looking at ${spec.repo.owner}/${spec.repo.name}…`);
+      const [script, rel] = await Promise.all([hasUnkernelSh(spec.repo), findRelease(spec.repo)]);
+      release = rel;
+      if (script || !release) files = await downloadRepo(spec.repo, spec.paths);
+    } else if (spec.repo) {
+      [files, release] = await Promise.all([downloadRepo(spec.repo, spec.paths), spec.release ? findRelease(spec.repo) : null]);
+    }
+
+    status("Starting Linux…");
+    const { createKernel, checkSupport, wispBackend, fetchRoutes } = await sdk;
+    const support = await checkSupport();
+    if (!support.ok) throw new Error(`This browser can't run unkernel: ${support.problems.join("; ")}`);
+
+    const wisp = $("wisp").value.trim();
+    const vm = await createKernel({
+      distro: DISTRO,
+      memoryMiB: 512,
+      net: fetchRoutes(wisp ? wispBackend(wisp) : undefined, {
+        [PKG_HOST]: PKG_BASE,
+        ...(RELEASES ? { [REL_HOST]: RELEASES } : {}),
+        ...(spec.repo ? { [REPO_HOST]: (req) => repoTar(spec.repo, files, req) } : {}),
+      }),
+      mounts: files ? { "/mnt/repo": { fs: files.tree, readOnly: true } } : undefined,
+      onProgress: (p) => {
+        // The kernel compiles while it streams in, and the CDN doesn't always
+        // say how big it is: unkernel.wasm in this release is 10.8 MB.
+        const mb = (n) => (n / 1048576).toFixed(1);
+        if (p.stage === "download" && p.what === "kernel" && !p.done) {
+          status(`Downloading Linux: ${mb(p.loaded)} of ${mb(p.total || 11328192)} MB…`);
+        } else if (p.stage === "compiled") {
+          status("Booting Linux…");
+        }
+      },
+    });
+    current = { vm, disposers: [] };
+
+    // apk: the hosted packages, then (with a network) Alpine's own mirror.
+    const repos = [`http://${PKG_HOST}/${ALPINE}/main`, `http://${PKG_HOST}/${ALPINE}/community`];
+    if (wisp) repos.push(`https://dl-cdn.alpinelinux.org/alpine/${ALPINE}/main`, `https://dl-cdn.alpinelinux.org/alpine/${ALPINE}/community`);
+    const dir = files ? `/home/user/${spec.repo.name}` : "/home/user";
+    const prep = [
+      `printf '%s\\n' ${repos.map(shq).join(" ")} > /etc/apk/repositories`,
+      "apk add -q zsh oh-my-zsh",
+      `[ -f /home/user/.zshrc ] || { printf '%s' ${shq(ZSHRC)} > /home/user/.zshrc && chown user:user /home/user/.zshrc; }`,
+      `printf '%s' ${shq(UNBOXED_GET)} > /usr/local/bin/unboxed-get`,
+      `printf '%s' ${shq(UNBOXED_RELEASE)} > /usr/local/bin/unboxed-release`,
+      `printf '%s' ${shq(UNBOXED_CLONE)} > /usr/local/bin/unboxed-clone`,
+      "chmod 755 /usr/local/bin/unboxed-get /usr/local/bin/unboxed-release /usr/local/bin/unboxed-clone",
+      "mkdir -p /etc/unboxed",
+    ];
+    if (spec.repo) prep.push(`printf '%s' ${shq(`OWNER=${shq(spec.repo.owner)}\nNAME=${shq(spec.repo.name)}\n`)} > /etc/unboxed/repo`);
+    if (release) {
+      const conf = Object.entries({
+        NAME: release.name, TAG: release.tag, ASSET: release.asset, URL: release.url,
+        SHA256: release.sha256, SIZE_MB: (release.size / 1048576).toFixed(1),
+      }).map(([k, v]) => `${k}=${shq(v)}\n`).join("");
+      prep.push(`printf '%s' ${shq(conf)} > /etc/unboxed/release`);
+    }
+    if (files) {
+      prep.push(
+        `rm -rf ${shq(dir)}`, `cp -r /mnt/repo ${shq(dir)}`, `cd ${shq(dir)}`,
+        ...files.execs.map((p) => `chmod +x ${shq(p)}`),
+        `chown -R user:user ${shq(dir)}`,
+      );
+    }
+    const r = await vm.exec("sh", ["-c", prep.join(" && ")], { user: "root" });
+    if (r.exitCode !== 0) throw new Error(`Setting up the guest failed: ${r.stderr || r.stdout}`);
+
+    const say = (text, color = "1;34") => `printf '\\033[${color}m%s\\033[0m\\n' ${shq(text)}`;
+    const lines = [];
+    if (files) lines.push(say(`${spec.label} @ ${files.sha.slice(0, 12)}: ${files.count} files in ${dir}${files.skipped ? ` (${files.skipped} large files skipped)` : ""}`));
+    else lines.push(say(spec.label));
+    if (spec.pkgs?.length) lines.push(`${say(`$ sudo apk add ${spec.pkgs.join(" ")}`, "2")}; sudo apk add -q ${spec.pkgs.map(shq).join(" ")}`);
+    if (spec.bins?.length) lines.push(`${say(`$ sudo unboxed-get ${spec.bins.join(" ")}`, "2")}; sudo unboxed-get ${spec.bins.map(shq).join(" ")} >/dev/null`);
+    if (spec.setup) lines.push(`{ ${spec.setup}; }`);
+    if (spec.tip) lines.push(say(spec.tip, "0;33"));
+    if (spec.run) lines.push(`${say(`$ ${spec.run}`, "2")}; ${spec.run}`);
+    else if (files) {
+      // The repo's files are here because its .unkernel.sh needs them, or
+      // because there was nothing to install instead.
+      lines.push(`if [ -f .unkernel.sh ]; then ${say("$ sh .unkernel.sh", "2")}; sh .unkernel.sh; else ls -la; echo; ${
+        release ? say(`Release ${release.tag} has a linux-arm64 build (${release.asset}). Install it with: unboxed-release`, "0;33")
+          : "echo 'No .unkernel.sh in this repository: explore it from the shell.'"}; fi`);
+    } else if (release) {
+      // No .unkernel.sh and a release binary: install that, and leave the source on GitHub.
+      const mb = `${(release.size / 1048576).toFixed(1)} MB`;
+      lines.push(say(`Release ${release.tag} has a linux-arm64 build (${release.asset}, ${mb}).`, "0;33"));
+      if (release.size <= AUTO_RELEASE_BYTES) {
+        lines.push(`${say("$ unboxed-release", "2")}; unboxed-release && printf '\\033[0;33mTry it: %s --help\\033[0m\\n' "$(head -n1 /etc/unboxed/installed)"`);
+      } else {
+        lines.push(say("Install it with: unboxed-release", "0;33"));
+      }
+      lines.push(say(`unboxed-clone copies its source to ~/${spec.repo.name}.`, "2"));
+    }
+
+    fit.fit();
+    const pty = await vm.spawn("sh", ["-c", `${lines.join("; ")}; exec zsh -l`], {
+      cwd: dir, cols: term.cols, rows: term.rows,
+    });
+    current.pty = pty;
+    const sub = term.onData((d) => send(d));
+    current.disposers.push(() => sub.dispose());
+    const onResize = () => { fit.fit(); pty.resize(term.cols, term.rows); };
+    window.addEventListener("resize", onResize);
+    current.disposers.push(() => window.removeEventListener("resize", onResize));
+    pty.output.pipeTo(new WritableStream({ write: (b) => term.write(b) })).catch(() => {});
+    pty.ended.then(() => { if (current?.vm === vm) status("The shell exited. Pick something to start again."); });
+
+    status(`Running ${spec.label}${wisp ? "" : " (no internet)"}.`);
+    if (spec.focus !== false) term.focus();
+  } catch (err) {
+    console.error(err);
+    status(err.message || String(err), true);
+  } finally {
+    busy = false;
+    $("go").disabled = false;
+  }
+}
+
+// ---- The page --------------------------------------------------------------
+
+const fmtStars = (n) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+
+// The shelf, as chips: each starts its tool in the terminal above.
+for (const app of CATALOG) {
+  const b = document.createElement("button");
+  b.className = "chip";
+  b.type = "button";
+  b.dataset.app = app.id;
+  b.setAttribute("aria-pressed", "false");
+  b.textContent = app.title;
+  b.title = `${app.blurb} ★ ${fmtStars(app.stars)} · ${app.repo}`;
+  b.addEventListener("click", () => openApp(app));
+  $("floor").append(b);
+}
+
+function select(id) {
+  for (const c of document.querySelectorAll(".chip")) c.setAttribute("aria-pressed", String(c.dataset.app === id));
+}
+
+function openApp(app) {
+  if (busy) return;
+  select(app.id);
+  if (!EMBED) history.replaceState(null, "", `?app=${encodeURIComponent(app.id)}${wispParam()}`);
+  const files = app.files ? { repo: { ...parseRepo(app.files.repo), ref: app.files.ref ?? "" }, paths: app.files.paths } : {};
+  launch({ label: app.title, pkgs: app.pkgs, bins: app.bins, setup: app.setup, run: app.run, tip: app.tip, ...files });
+}
+
+function wispParam() {
+  const w = $("wisp").value.trim();
+  return w ? `&wisp=${encodeURIComponent(w)}` : "";
+}
+
+$("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (busy) return;
+  let repo;
+  try { repo = parseRepo($("repo").value); } catch (err) { return status(err.message, true); }
+  if ($("ref").value.trim()) repo.ref = $("ref").value.trim();
+  const cmd = $("cmd").value.trim();
+  const params = new URLSearchParams({ repo: `${repo.owner}/${repo.name}` });
+  if (repo.ref) params.set("ref", repo.ref);
+  if (cmd) params.set("cmd", cmd);
+  if (!EMBED) history.replaceState(null, "", `?${params}${wispParam()}`);
+  select(null);
+  launch({ label: `${repo.owner}/${repo.name}`, repo, release: true, run: cmd || undefined });
+});
+
+const q = new URLSearchParams(location.search);
+if (q.get("repo")) $("repo").value = q.get("repo");
+if (q.get("ref")) $("ref").value = q.get("ref");
+if (q.get("cmd")) $("cmd").value = q.get("cmd");
+if (q.get("wisp")) $("wisp").value = q.get("wisp");
+if (q.get("ref") || q.get("cmd") || q.get("wisp")) $("opts").open = true;
+// A link that names a tool or a repo (a shelf link, a README badge) starts it
+// right away; that is what the visitor clicked for. Otherwise the page boots a
+// plain shell, so the terminal works without picking anything first.
+// Embedded, it waits for a click instead: the host page shouldn't pull ~15 MB
+// for every reader who scrolls past.
+const linked = CATALOG.find((a) => a.id === q.get("app"));
+const start = linked ? () => openApp(linked) : q.get("repo") ? () => $("form").requestSubmit() : null;
+const SHELL = {
+  label: "Alpine Linux 3.24, in your tab",
+  tip: "Type away: try ls /, uname -a, or sudo apk add htop && htop. Or pick a tool or repository below.",
+  focus: false, // don't pull the page's focus (or a phone's keyboard) on load
+};
+if (EMBED && start) {
+  const label = linked ? linked.title : q.get("repo");
+  $("embed-title").textContent = `unboxed · ${label}`;
+  const b = document.createElement("button");
+  b.className = "start";
+  b.type = "button";
+  b.innerHTML = `<b></b><i>Run it here ▸</i><span>Linux boots in this frame · about 15 MB</span>`;
+  b.querySelector("b").textContent = label;
+  b.addEventListener("click", () => { b.remove(); start(); }, { once: true });
+  $("term-box").append(b);
+} else if (start) {
+  start();
+} else if (!EMBED) {
+  launch(SHELL);
+}

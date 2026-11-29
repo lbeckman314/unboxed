@@ -1,0 +1,10 @@
+# Unboxed's release proxy (index.mjs). `npx wrangler deploy` from this folder
+# publishes it at https://unboxed-releases.<your-subdomain>.workers.dev.
+name = "unboxed-releases"
+main = "index.mjs"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Pages that may read its responses. Add your own domain here if the site moves.
+ALLOW_ORIGINS = "https://lbeckman314.github.io"
+MAX_MB = "200"

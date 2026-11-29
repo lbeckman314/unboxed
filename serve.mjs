@@ -1,10 +1,14 @@
 // Serve Unboxed locally: node serve.mjs [port], then open http://localhost:8080/unboxed/
 // A plain static server with HTTP Range support (the Alpine image is read in
-// ranges). No dependencies; needs Node 18 or later.
+// ranges), plus the release proxy at /releases/: the same code as the deployed
+// Cloudflare Worker (worker/release-proxy.mjs), which the page uses on localhost.
+// No dependencies; needs Node 18 or later.
 import { createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
+import { handleRelease } from "./worker/release-proxy.mjs";
 
 const root = fileURLToPath(new URL("./public/", import.meta.url));
 const port = +process.argv[2] || 8080;
@@ -13,8 +17,21 @@ const TYPES = {
   ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json",
 };
 
+// Node's request and response, to and from the fetch API the Worker uses.
+async function releases(req, res, path) {
+  const ac = new AbortController();
+  res.on("close", () => ac.abort());
+  const request = new Request(new URL(req.url, "http://localhost"), { method: req.method, headers: req.headers, signal: ac.signal });
+  const response = await handleRelease(request, { path });
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  if (!response.body) return res.end();
+  Readable.fromWeb(response.body).on("error", () => res.destroy()).pipe(res);
+}
+
 createServer((req, res) => {
-  let path = normalize(join(root, decodeURIComponent(new URL(req.url, "http://x").pathname)));
+  const url = new URL(req.url, "http://x");
+  if (url.pathname.startsWith("/releases/")) return releases(req, res, url.pathname.slice("/releases".length));
+  let path = normalize(join(root, decodeURIComponent(url.pathname)));
   if (!path.startsWith(root)) { res.writeHead(403); return res.end(); }
   if (path.endsWith("/")) path += "index.html";
   let st;
@@ -29,4 +46,4 @@ createServer((req, res) => {
   }
   res.writeHead(200, { ...headers, "content-length": st.size });
   createReadStream(path).pipe(res);
-}).listen(port, () => console.log(`Unboxed: http://localhost:${port}/unboxed/  (Ctrl-C stops)`));
+}).listen(port, () => console.log(`Unboxed: http://localhost:${port}/unboxed/  release proxy: /releases/  (Ctrl-C stops)`));

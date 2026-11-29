@@ -1,9 +1,10 @@
 name: Deploy to GitHub Pages
 
 # Publish public/unboxed/ as the repo's Pages site
-# (https://lbeckman314.github.io/unboxed/: the landing page, and the playground
-# at play/). The Alpine image and the package mirror aren't kept in git, so
-# fetch.sh puts them in place first, from the snapshot pinned in assets.lock
+# (https://lbeckman314.github.io/unboxed/: one page with the live terminal;
+# play/ holds the image, the package mirror and a redirect for old links).
+# The Alpine image and the package mirror aren't kept in git, so fetch.sh puts
+# them in place first, from the snapshot pinned in assets.lock
 # (or built fresh from Alpine until the refresh workflow pins one).
 #
 # Needs Settings > Pages > Build and deployment > Source: "GitHub Actions".

@@ -1,4 +1,4 @@
-// The tools on the playground's shelf. Each one is installed when it is opened,
+// The tools on the shelf. Each one is installed when it is opened,
 // from the Alpine packages hosted next to this page (apk/), so none of them
 // needs a network. Stars as of 2026-11-28.
 //
@@ -194,6 +194,19 @@ export const CATALOG = [
     blurb: "The Matrix, in your terminal.",
     pkgs: ["cmatrix"], run: "cmatrix -b",
     tip: "q quits.",
+  },
+  {
+    id: "hollywood", title: "Hollywood", repo: "dustinkirkland/hollywood", stars: 3287,
+    blurb: "Fill your console with movie-style panes of busy-looking tech geekery.",
+    pkgs: ["bash", "coreutils", "tmux", "htop", "cmatrix", "tree", "figlet", "atop", "pv", "findutils"],
+    files: { repo: "dustinkirkland/hollywood", ref: "b715325107cb3f54f77831c3a9d23adcdfe8de1d", paths: ["bin/hollywood", "lib/hollywood/", "share/hollywood/"] },
+    // tmux 3 dropped pane-active-border-bg/-fg, and the failed option takes hollywood's new-window
+    // with it. Widgets whose tools Alpine lacks (ccze, jp2a, mplayer…) exit at once, and one picked
+    // as the first window ends the show, so only the ones that work here stay.
+    setup: `sed -i 's/pane-active-border-bg "default"/pane-active-border-style "bg=default"/; s/pane-active-border-fg "default"/pane-active-border-style "fg=default"/' bin/hollywood && cd lib/hollywood && rm -f apg bat bmon errno hexdump jp2a logs man map mplayer speedometer sshart stat && cd ../..`,
+    run: "bin/hollywood -s 4",
+    tip: "A wall of busy panes, in tmux. Ctrl-b d leaves it; tmux kill-server stops it.",
+    check: "[hollywood",
   },
   {
     id: "the-algorithms", title: "The Algorithms", repo: "TheAlgorithms/Python", stars: 226513,

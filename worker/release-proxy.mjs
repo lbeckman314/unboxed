@@ -1,0 +1,69 @@
+// A proxy for GitHub release downloads, which browsers can't read cross-origin
+// (github.com and release-assets.githubusercontent.com send no CORS headers).
+// The page reaches it from the guest as http://releases.local/, and
+// `unboxed-release` in the guest installs a repo's linux-arm64 release binary
+// through it.
+//
+// It forwards exactly one kind of request, a release asset:
+//
+//   GET /OWNER/REPO/releases/download/TAG/ASSET
+//     -> https://github.com/OWNER/REPO/releases/download/TAG/ASSET
+//
+// and refuses everything else, so it can't be used as an open proxy.
+//
+// Plain fetch API (Request in, Response out) with no dependencies, so the same
+// code runs in the Cloudflare Worker (worker/index.mjs) and in Node under
+// serve.mjs (at /releases/), which is how it's tested locally.
+
+const ASSET = /^\/([\w.-]+)\/([\w.-]+)\/releases\/download\/([^/]+)\/([^/]+)$/;
+const PASS = ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"];
+
+// allowOrigins: "*" or a list of page origins that may read the responses.
+// path: the request path below the proxy's mount point (defaults to the URL's).
+export async function handleRelease(request, { allowOrigins = "*", maxBytes = 200 << 20, path } = {}) {
+  const origin = request.headers.get("origin");
+  const anyOrigin = allowOrigins === "*" || allowOrigins.includes?.("*");
+  if (origin && !anyOrigin && !allowOrigins.includes(origin)) {
+    return new Response("This proxy serves Unboxed's own pages only.\n", { status: 403, headers: { vary: "origin" } });
+  }
+  const cors = {
+    "access-control-allow-origin": anyOrigin ? "*" : (origin ?? allowOrigins[0]),
+    "access-control-allow-headers": "range",
+    "access-control-expose-headers": "content-length, content-range",
+    vary: "origin",
+  };
+  const fail = (status, msg) => new Response(`${msg}\n`, { status, headers: { ...cors, "content-type": "text/plain; charset=utf-8" } });
+
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...cors, "access-control-allow-methods": "GET, HEAD" } });
+  if (request.method !== "GET" && request.method !== "HEAD") return fail(405, "Only GET and HEAD.");
+  path ??= new URL(request.url).pathname;
+  const m = ASSET.exec(path);
+  if (!m || [m[1], m[2]].some((s) => /^\.+$/.test(s))) {
+    return fail(404, "Not a release asset: expected /OWNER/REPO/releases/download/TAG/ASSET.");
+  }
+
+  const upstream = `https://github.com${path}`;
+  const range = request.headers.get("range");
+  let up;
+  try {
+    up = await fetch(upstream, {
+      method: request.method, redirect: "follow", signal: request.signal,
+      headers: range ? { range } : {},
+      // Cloudflare: keep popular binaries in its cache (ignored elsewhere). A
+      // release asset at a given tag doesn't change.
+      cf: { cacheEverything: true, cacheTtl: 86400 },
+    });
+  } catch (err) {
+    return fail(502, `GitHub: ${err.message}`);
+  }
+  if (!up.ok) return fail(up.status === 404 ? 404 : 502, `GitHub answered ${up.status} for ${upstream}`);
+  const size = +(up.headers.get("content-length") ?? 0);
+  if (size > maxBytes) {
+    up.body?.cancel();
+    return fail(413, `${(size / 1048576).toFixed(0)} MB is more than this proxy forwards (${maxBytes / 1048576} MB).`);
+  }
+  const headers = { ...cors, "cache-control": "public, max-age=86400" };
+  for (const h of PASS) if (up.headers.has(h)) headers[h] = up.headers.get(h);
+  // The body streams through: nothing is held in memory.
+  return new Response(request.method === "HEAD" ? null : up.body, { status: up.status, headers });
+}

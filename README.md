@@ -3,8 +3,8 @@
 Try popular command-line tools and GitHub repositories in a real Linux machine
 that boots in your browser tab, built on [unkernel](https://github.com/pithings/unkernel).
 
-Live at <https://lbeckman314.github.io/unboxed/> (the playground is at
-[`play/`](https://lbeckman314.github.io/unboxed/play/)).
+Live at <https://lbeckman314.github.io/unboxed/>: one page, whose terminal
+boots a shell on load, with the shelf of tools and a form for any repo below it.
 
 ## Run it
 
@@ -17,9 +17,10 @@ scripts/unboxed/fetch.sh
 node serve.mjs            # Node 18 or later; no npm install
 ```
 
-Then open <http://localhost:8080/unboxed/> for the landing page, or
-<http://localhost:8080/unboxed/play/> for the playground. Any static server
-works if it supports HTTP Range requests. Beyond these files, the pages load
+Then open <http://localhost:8080/unboxed/>. Any static server
+works if it supports HTTP Range requests, but only `serve.mjs` includes the
+release proxy that lets a repo install its own linux-arm64 release binary
+(`unboxed-release`; see `scripts/unboxed/README.md`). Beyond these files, the pages load
 only the kernel, fonts and the terminal, all from jsDelivr.
 
 Needs a browser with JSPI: Chrome or Edge 137+, Firefox 153+, Safari 27+.
@@ -28,13 +29,14 @@ Needs a browser with JSPI: Chrome or Edge 137+, Firefox 153+, Safari 27+.
 
 | Path | What it is |
 | --- | --- |
-| `public/unboxed/index.html`, `pipeline.js` | The landing page and its animated "From repo to running" scene |
-| `public/unboxed/play/` | The playground: `index.html`, the shelf (`catalog.js`), the image and package mirror |
+| `public/unboxed/index.html`, `app.js` | The page, and its live terminal, shelf and repo loading |
+| `public/unboxed/play/` | The shelf (`catalog.js`), the image and package mirror, and a redirect from the old playground URL |
 | `public/unboxed/unboxed.css`, `theme.js`, `badge.svg`, `og.png`, `favicon.svg` | Shared look, theme handling, the try-it badge, the share image, the icon |
 | `scripts/unboxed/` | Package mirror builder, asset fetcher, smoke tests, and their README |
+| `worker/` | The release proxy, as a Cloudflare Worker (also served by `serve.mjs`) |
 | `.github/workflows/pages.yaml` | Deploys `public/unboxed/` to GitHub Pages on every push to `main` |
 | `.github/workflows/unboxed-refresh.yaml` | The weekly refresh-and-test workflow |
-| `serve.mjs` | The local server above |
+| `serve.mjs` | The local server above, with the release proxy at `/releases/` |
 
 `scripts/unboxed/README.md` covers adding a tool, the tests, the update cadence
 and the repository settings the workflows need.

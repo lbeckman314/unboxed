@@ -1,8 +1,13 @@
 # Unboxed
 
-The pages live in `public/unboxed/`: the landing page (`index.html`,
-`pipeline.js`), the playground (`play/`), and what both share (`unboxed.css`,
-`theme.js`). Everything runs in the visitor's browser on
+The page lives in `public/unboxed/`: `index.html` (one page, with the live
+terminal in the hero, booted into a shell on load), `app.js` (the terminal,
+the shelf and repo loading), `unboxed.css` and `theme.js`. Every session's
+shell is zsh with Oh My Zsh (Alpine's `zsh` and `oh-my-zsh`, installed from
+the mirror at boot, about 6.6 MB with their dependencies); a tool's demo and a
+repo's `.unkernel.sh` still run in `sh`. `play/`
+holds the shelf (`catalog.js`), the image and the package mirror, plus a
+redirect for old `play/` links. Everything runs in the visitor's browser on
 [unkernel](https://github.com/pithings/unkernel); there is no server. The
 "Deploy to GitHub Pages" workflow publishes `public/unboxed/` as
 <https://lbeckman314.github.io/unboxed/>.
@@ -49,14 +54,62 @@ after checking it against the mirror's `SHA256SUMS`, and `unboxed-get -o FILE
 NAME` saves a data file instead (tealdeer's offline pages work this way). A
 repo's `.unkernel.sh` can use it too.
 
+## Release binaries for any repo
+
+A repository opened on the page can also get its own release binary,
+not only the pinned ones above. The page asks GitHub's API for the latest
+release and picks a linux-arm64 asset (preferring static or musl builds and
+tarballs; packages, signatures and checksum files never match).
+`unboxed-release` in the guest downloads it, checks it against GitHub's
+SHA-256 digest (or the release's checksum file), unpacks it and installs every
+program in it to `/usr/local/bin`, adding `gcompat` for glibc builds.
+
+What a repo link does, in order:
+
+1. It has a `.unkernel.sh` (one request checks): its files are copied in and
+   the script runs. The script can run `sudo unboxed-release` itself.
+2. Its release has a linux-arm64 build: no files are downloaded. A build of
+   20 MB or less installs on its own; a bigger one waits for `unboxed-release`.
+   `unboxed-clone` copies the source in on request.
+3. Neither (or a `?cmd=` to run): its files are copied in, as the only way in.
+
+GitHub's release downloads send no CORS headers, so the guest's
+`http://releases.local/` goes through a small proxy, `worker/release-proxy.mjs`.
+It forwards only `/OWNER/REPO/releases/download/TAG/ASSET` to github.com,
+streams the file back with CORS headers, and refuses everything else. It is
+plain `fetch` code, so the same file runs in both places:
+
+| Where | Proxy |
+| --- | --- |
+| `node serve.mjs` | At `/releases/`; the page uses it on localhost automatically |
+| The live site | The Cloudflare Worker in `worker/`, whose URL is `RELEASES_DEPLOYED` in `public/unboxed/app.js` |
+| Anything else | `?releases=URL`, or none: repos then open without release binaries |
+
+To deploy the Worker (Cloudflare's free plan is enough: 100,000 requests a day):
+
+```sh
+cd worker
+npx wrangler login     # once, in the browser
+npx wrangler deploy    # prints https://unboxed-releases.<subdomain>.workers.dev
+```
+
+Then set `RELEASES_DEPLOYED` to that URL. `ALLOW_ORIGINS` in
+`worker/wrangler.toml` lists the pages that may use it (other sites get 403);
+add your own domain there if the site moves. `MAX_MB` caps the asset size
+(default 200). Cloudflare caches assets for a day, so popular binaries aren't
+fetched from GitHub for every visitor.
+
 ## Tests
 
 `node scripts/unboxed/smoke.mjs [id...]` serves `public/`, boots each entry in
-headless Chromium, and waits for its `check`. It also runs `unkernel.sh`: a
+headless Chromium, and waits for its `check`. It also runs `shell` (the page
+with nothing picked, which boots zsh with Oh My Zsh), `unkernel.sh`: a
 simulated repo (the GitHub API and jsDelivr are intercepted) whose
 `.unkernel.sh` installs a package and a prebuilt binary and runs a file that
 needs its executable bit, so the maintainer path stays tested without a real
-repo. It needs Playwright
+repo, and `release`: a simulated repo whose release has a linux-arm64 build
+among assets the picker must skip, installed with `unboxed-release` (the
+release proxy is intercepted too). It needs Playwright
 (`npm i --no-save playwright && npx playwright install chromium`).
 
 ## Which repos to add

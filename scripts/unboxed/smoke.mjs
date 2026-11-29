@@ -5,12 +5,13 @@
 //   node scripts/unboxed/smoke.mjs unkernel.sh     a repo's .unkernel.sh (simulated)
 //
 // Serves public/ itself (with HTTP Range, which the distro image needs), opens
-// /unboxed/play/?app=<id> (which starts the entry) and waits for its `check` text in
+// /unboxed/?app=<id> (which starts the entry) and waits for its `check` text in
 // the terminal. Exits non-zero if any entry fails. Needs Playwright with
 // Chromium (npm i --no-save playwright && npx playwright install chromium).
 // Set CONCURRENCY to run more entries at once (default 3).
 
-import { createReadStream, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { extname, join, normalize } from "node:path";
@@ -41,14 +42,49 @@ const server = createServer((req, res) => {
   createReadStream(path).pipe(res);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const base = `http://127.0.0.1:${server.address().port}/unboxed/play/`;
+const base = `http://127.0.0.1:${server.address().port}/unboxed/`;
 
-// Besides the shelf: a repo with a .unkernel.sh, served by intercepting the
-// GitHub API and jsDelivr, since no real repo should have to exist for this.
-// Its script installs jq from the hosted mirror, a prebuilt binary with
-// unboxed-get (after checking it refuses an unknown name), and runs a file
-// that needs its executable bit.
+// Besides the shelf: simulated repos, served by intercepting the GitHub API,
+// jsDelivr and the release proxy, since no real repo should have to exist for
+// this.
 const SHA = "0123456789abcdef0123456789abcdef01234567";
+const cors = { "access-control-allow-origin": "*" };
+// files: { path: body }; release: { tag, assets: [{ name, body }] } (optional)
+async function fakeRepo(page, owner, name, files, release) {
+  await page.route("https://api.github.com/**", (r) => {
+    const u = new URL(r.request().url()).pathname;
+    const json = (o) => r.fulfill({ contentType: "application/json", headers: cors, body: JSON.stringify(o) });
+    if (u === `/repos/${owner}/${name}`) return json({ default_branch: "main" });
+    if (u.startsWith(`/repos/${owner}/${name}/commits/`)) return json({ sha: SHA });
+    if (u.startsWith(`/repos/${owner}/${name}/git/trees/`)) {
+      return json({ truncated: false, tree: Object.entries(files).map(([path, body]) =>
+        ({ path, type: "blob", mode: path.startsWith("bin/") ? "100755" : "100644", size: body.length })) });
+    }
+    if (u === `/repos/${owner}/${name}/releases/latest` && release) {
+      return json({ tag_name: release.tag, assets: release.assets.map((a) => ({
+        name: a.name, size: a.body.length,
+        digest: `sha256:${createHash("sha256").update(a.body).digest("hex")}`,
+        browser_download_url: `https://github.com/${owner}/${name}/releases/download/${release.tag}/${a.name}`,
+      })) });
+    }
+    return r.fulfill({ status: 404, headers: cors });
+  });
+  const serve = (r, path) => files[path] ? r.fulfill({ body: files[path], headers: cors }) : r.fulfill({ status: 404, headers: cors });
+  await page.route(`https://cdn.jsdelivr.net/gh/${owner}/${name}@**`, (r) =>
+    serve(r, decodeURIComponent(new URL(r.request().url()).pathname.replace(/^[^@]*@[^/]*\//, ""))));
+  // The page asks raw.githubusercontent.com whether there is a .unkernel.sh before downloading anything.
+  await page.route(`https://raw.githubusercontent.com/${owner}/${name}/**`, (r) =>
+    serve(r, decodeURIComponent(new URL(r.request().url()).pathname.split("/").slice(4).join("/"))));
+  // The page reaches the release proxy at /releases/ on localhost (serve.mjs has it; this server doesn't).
+  await page.route(`**/releases/${owner}/${name}/releases/download/**`, (r) => {
+    const asset = release?.assets.find((a) => r.request().url().endsWith(`/${a.name}`));
+    return asset ? r.fulfill({ body: asset.body, headers: cors }) : r.fulfill({ status: 404, headers: cors });
+  });
+}
+
+// A repo whose .unkernel.sh installs jq from the hosted mirror, a prebuilt
+// binary with unboxed-get (after checking it refuses an unknown name), and
+// runs a file that needs its executable bit.
 const FAKE = {
   ".unkernel.sh": `#!/bin/sh\nsudo apk add -q jq\nprintf '{"greeting":"hello from .unkernel.sh"}' | jq -r .greeting\nunboxed-get nope 2>&1 | grep -q "not in the mirror" && sudo unboxed-get duf >/dev/null && duf --version && ./bin/hello\n`,
   "bin/hello": `#!/bin/sh\necho "bin/hello ran"\n`,
@@ -56,35 +92,50 @@ const FAKE = {
 };
 const UNKERNEL_SH = {
   id: "unkernel.sh", path: "?repo=demo/hello", check: "bin/hello ran",
-  async routes(page) {
-    const cors = { "access-control-allow-origin": "*" };
-    await page.route("https://api.github.com/**", (r) => {
-      const u = new URL(r.request().url()).pathname;
-      const json = (o) => r.fulfill({ contentType: "application/json", headers: cors, body: JSON.stringify(o) });
-      if (u === "/repos/demo/hello") return json({ default_branch: "main" });
-      if (u.startsWith("/repos/demo/hello/commits/")) return json({ sha: SHA });
-      if (u.startsWith("/repos/demo/hello/git/trees/")) {
-        return json({ truncated: false, tree: Object.entries(FAKE).map(([path, body]) =>
-          ({ path, type: "blob", mode: path === "bin/hello" ? "100755" : "100644", size: body.length })) });
-      }
-      return r.fulfill({ status: 404, headers: cors });
-    });
-    await page.route(`https://cdn.jsdelivr.net/gh/demo/hello@${SHA}/**`, (r) => {
-      const path = decodeURIComponent(new URL(r.request().url()).pathname.split(`@${SHA}/`)[1]);
-      return FAKE[path] ? r.fulfill({ body: FAKE[path], headers: cors }) : r.fulfill({ status: 404, headers: cors });
-    });
+  routes: (page) => fakeRepo(page, "demo", "hello", FAKE),
+};
+
+// A repo whose latest release has a linux-arm64 build (the mirror's static duf,
+// published raw), which its .unkernel.sh installs with unboxed-release. The
+// other assets are the ones the picker has to pass over.
+const RELEASE = {
+  id: "release", path: "?repo=demo/duf", check: "release binary ran",
+  routes: (page) => {
+    const duf = readFileSync(join(root, "unboxed/play/apk/bin/duf"));
+    return fakeRepo(page, "demo", "duf", {
+      ".unkernel.sh": `#!/bin/sh\nsudo unboxed-release && duf --version >/dev/null && echo "release binary ran"\n`,
+    }, { tag: "v1.0.0", assets: [
+      { name: "duf-linux-amd64", body: "not this one" },
+      { name: "duf-linux-arm64.deb", body: "nor this" },
+      { name: "duf-linux-arm64.sha256", body: "nor this" },
+      { name: "duf-linux-arm64", body: duf },
+    ] });
   },
 };
 
+// The same repo without a .unkernel.sh: its small release binary installs on
+// its own, the source isn't downloaded, and unboxed-clone fetches it on request.
+const RELEASE_AUTO = {
+  id: "release-auto", path: "?repo=demo/duf", check: "1 files in /home/user/duf",
+  type: { after: "Try it: duf --help", text: "unboxed-clone\n" },
+  routes: (page) => fakeRepo(page, "demo", "duf", { "README.md": "# duf\n" }, { tag: "v1.0.0", assets: [
+    { name: "duf-linux-arm64", body: readFileSync(join(root, "unboxed/play/apk/bin/duf")) },
+  ] }),
+};
+
+// The page with nothing picked: it boots a plain shell, zsh with Oh My Zsh
+// (robbyrussell's prompt is the check).
+const SHELL = { id: "shell", path: "", check: "➜" };
+
 const wanted = process.argv.slice(2);
-const ALL = [...CATALOG, UNKERNEL_SH];
+const ALL = [SHELL, ...CATALOG, UNKERNEL_SH, RELEASE, RELEASE_AUTO];
 const entries = wanted.length ? ALL.filter((a) => wanted.includes(a.id)) : ALL;
 if (wanted.length && entries.length !== wanted.length) {
   console.error(`Unknown ids: ${wanted.filter((w) => !ALL.some((a) => a.id === w)).join(", ")}`);
   process.exit(2);
 }
 
-// The playground echoes each demo's command and tip before running it, so a
+// The page echoes each demo's command and tip before running it, so a
 // check made of their text would pass before the demo does anything.
 const echoes = entries.filter((a) => a.check && a.run && `${a.tip ?? ""} $ ${a.run}`.includes(a.check));
 if (echoes.length) {
@@ -111,6 +162,13 @@ async function run(app) {
     }, null, { timeout: 180_000 });
     const status = await page.textContent("#status");
     if (!/^Running/.test(status)) throw new Error(`status: ${status}`);
+    if (app.type) { // type into the terminal once some text shows
+      await page.waitForFunction((want) => [...document.querySelectorAll(".xterm-rows > div")]
+        .some((d) => d.textContent.includes(want)), app.type.after, { timeout: 90_000 })
+        .catch(() => { throw new Error(`never showed ${JSON.stringify(app.type.after)}`); });
+      await page.click("#term");
+      await page.keyboard.type(app.type.text);
+    }
     if (app.check) {
       await page.waitForFunction((want) => [...document.querySelectorAll(".xterm-rows > div")]
         .some((d) => d.textContent.includes(want)), app.check, { timeout: 90_000 })

@@ -2,5 +2,9 @@
 # Space- or line-separated; run build-apk.sh after changing this.
 neovim fzf ripgrep bat tmux helix fd yazi jq delta hyperfine fastfetch eza nnn bottom dust htop sd cmatrix
 python3 zsh lazygit gum
+# zsh with Oh My Zsh is every session's shell (public/unboxed/app.js)
+oh-my-zsh
+# hollywood and its widgets (GNU sort -R, find -readable)
+bash coreutils atop figlet pv bmon findutils tree
 # gcompat lets glibc-only binaries run (see binaries.lock)
 gcompat

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mirror just the Alpine packages the playground needs into
+# Mirror just the Alpine packages the shelf needs into
 # public/unboxed/play/apk/ (not kept in git: see fetch.sh), next to Alpine's
 # own signed indexes (unmodified, so the guest's apk verifies them as usual).
 # The guest reads them as http://pkgs.local/, which the page answers with
