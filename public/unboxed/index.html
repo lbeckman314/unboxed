@@ -101,6 +101,50 @@ html.show-keys .keys { display: flex; }
 }
 .keys button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
+/* On touch screens (and with Keys on): a native command line under the
+   terminal, with suggested commands, for typing with the phone's own editing,
+   paste and dictation. */
+.line, .quick { display: none; }
+html.show-keys .line { display: flex; gap: 6px; }
+html.show-keys .quick:not(:empty) { display: flex; }
+.line input {
+  flex: 1; min-width: 0; padding: 9px 10px; font: 400 16px var(--mono); /* 16px: phones don't zoom into it */
+  color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 0;
+}
+.line .btn { padding: 9px 14px; border-radius: 0; }
+.quick { gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.quick button {
+  flex: 0 0 auto; max-width: 75vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 6px 10px; font: 400 .8rem var(--mono); color: var(--fg); cursor: pointer;
+  background: var(--raised); border: 1px solid var(--line);
+}
+.quick button:hover, .quick button:focus-visible { border-color: var(--accent); outline: none; }
+
+/* The tool sheet: the shelf next to the terminal, without scrolling away */
+#sheet {
+  width: min(560px, 100vw); max-height: min(80vh, 720px); margin: auto auto 0; padding: 0;
+  color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-bottom: 0;
+}
+@media (min-width: 700px) { #sheet { margin: auto; border-bottom: 1px solid var(--line); } }
+#sheet[open] { display: flex; flex-direction: column; }
+#sheet::backdrop { background: rgba(0, 0, 0, .55); }
+.sheet-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.sheet-head b { font: 700 1.1rem var(--display); }
+.sheet-head button { width: 40px; height: 40px; cursor: pointer; color: var(--fg); background: transparent; border: 1px solid var(--line); }
+#sheet-find { margin: 12px 16px 6px; padding: 10px 12px; font: 400 16px var(--mono); color: var(--fg); background: var(--raised); border: 1px solid var(--line); border-radius: 0; }
+#sheet .kinds { padding: 0 16px 8px; }
+.sheet-list { list-style: none; margin: 0; padding: 0 0 max(12px, env(safe-area-inset-bottom, 0px)); overflow-y: auto; border-top: 1px solid var(--line); }
+.sheet-list button {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; width: 100%; padding: 12px 16px; text-align: left; cursor: pointer;
+  font: inherit; color: var(--fg); background: transparent; border: 0; border-bottom: 1px solid var(--line);
+}
+.sheet-list button:hover, .sheet-list button:focus-visible { background: var(--raised); outline: none; }
+.sheet-list b { font: 500 1rem var(--display); }
+.sheet-list small { font: 400 .75rem var(--mono); color: var(--muted); text-align: right; }
+.sheet-list span { grid-column: 1 / -1; font-size: .85rem; color: var(--muted); }
+.sheet-list [data-ready] small::before { content: "● "; color: var(--ok); }
+.sheet-list .none { padding: 16px; color: var(--muted); }
+
 /* Expanded: the terminal takes the whole hero, edge to edge, and the hero fills
    the first screen under the top bar (--topbar-h is measured). The page still
    scrolls on to the rest below it. */
@@ -111,11 +155,11 @@ html.term-full .hero > .wrap {
 }
 html.term-full .run {
   display: flex; flex-direction: column; gap: 8px;
-  height: calc(100svh - var(--topbar-h, 64px) - 20px); min-height: 320px;
+  height: calc(var(--vvh, 100svh) - var(--topbar-h, 64px) - 20px); min-height: 240px;
 }
 html.term-full .term-box { flex: 1; min-height: 0; }
 html.term-full #term { height: 100%; }
-html.embed #full { display: none; }
+html.embed #full, html.embed #tools-open { display: none; }
 
 /* ?embed=1: just the terminal, for an iframe in someone's docs */
 .embed-bar { display: none; }
@@ -264,6 +308,7 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
       <div class="term-bar">
         <div id="status" role="status"></div>
         <div class="term-tools" role="toolbar" aria-label="Terminal">
+          <button type="button" id="tools-open" aria-haspopup="dialog" aria-label="Pick a tool" title="Pick a tool">Tools</button>
           <button type="button" id="restart" aria-label="Restart: a fresh machine" title="Restart: a fresh machine">↻</button>
           <button type="button" data-font="-1" aria-label="Smaller text" title="Smaller text">A−</button>
           <button type="button" data-font="1" aria-label="Larger text" title="Larger text">A+</button>
@@ -272,6 +317,11 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
         </div>
       </div>
       <div class="term-box" id="term-box"><div id="term"></div></div>
+      <form class="line" id="line" autocomplete="off">
+        <input id="line-input" type="text" enterkeyhint="send" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type a command, then Send" aria-label="A command to send to the terminal">
+        <button type="submit" class="btn">Send</button>
+      </form>
+      <div class="quick" id="quick" role="toolbar" aria-label="Suggested commands"></div>
       <div class="keys" id="keys" role="toolbar" aria-label="Extra keys">
         <button type="button" data-seq="\x1b">Esc</button>
         <button type="button" data-seq="\t">Tab</button>
@@ -410,6 +460,10 @@ python3 demo.py</pre>
         <p>Chrome and Edge 137 or later, Firefox 153 or later, and Safari 27 or later, including on phones. Older browsers lack a WebAssembly feature the kernel needs, and the terminal says so.</p>
       </details>
       <details>
+        <summary>Can I use it on my phone?</summary>
+        <p>Yes. On a touch screen a command line sits under the terminal: type there with your phone's own editing, paste or dictation, then Send. Suggested commands above it fill it in, the key bar adds Esc, Tab, Ctrl, Alt and arrows for full-screen programs, and Tools picks a tool without leaving the terminal. ⛶ gives the terminal the whole screen, sized to stay above the keyboard.</p>
+      </details>
+      <details>
         <summary>What happens to my changes?</summary>
         <p>They live in memory while the tab is open: picking another tool keeps what you installed, and ↻ restarts the machine clean. Close the tab and it's gone, so you can't break anything.</p>
       </details>
@@ -417,6 +471,16 @@ python3 demo.py</pre>
   </div>
 </section>
 </main>
+
+<dialog id="sheet" aria-labelledby="sheet-title">
+  <div class="sheet-head">
+    <b id="sheet-title">Pick a tool</b>
+    <button type="button" id="sheet-close" aria-label="Close">✕</button>
+  </div>
+  <input id="sheet-find" type="search" placeholder="Find a tool…" autocomplete="off" spellcheck="false" aria-label="Find a tool">
+  <div class="kinds" id="sheet-kinds" role="group" aria-label="Kinds of tools"></div>
+  <ul class="sheet-list" id="sheet-list"></ul>
+</dialog>
 
 <footer>
   <div class="wrap">

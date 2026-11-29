@@ -280,6 +280,12 @@ const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open($("term"));
 fit.fit();
+// The terminal reads keys from a hidden text field; a phone's keyboard would
+// otherwise capitalize and autocorrect what goes into it.
+for (const [k, v] of Object.entries({ autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false", enterkeyhint: "send" })) {
+  term.textarea?.setAttribute(k, v);
+}
+const TOUCH = matchMedia("(pointer: coarse)").matches;
 
 // ---- Terminal size, text size and keys -------------------------------------
 
@@ -332,6 +338,46 @@ function setFull(on) {
   term.focus();
 }
 $("full").addEventListener("click", () => setFull(!root.classList.contains("term-full")));
+
+// ---- Typing on a phone -----------------------------------------------------
+// A native command line under the terminal (on touch screens, or with Keys on):
+// the phone's own editing, paste and dictation, then Send. Suggested commands
+// above it fill it in, to edit or send.
+
+$("line").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!machine?.pty) return;
+  const input = $("line-input");
+  machine.pty.write(`${input.value}\r`);
+  input.value = "";
+  input.focus();
+});
+
+function setQuick(spec) {
+  const cmds = [...(spec.quick ?? [])];
+  for (const m of (spec.tip ?? "").matchAll(/Try(?: [a-z ]+)?: (.+?)(?:\.\s*$|$)/g)) cmds.push(m[1].trim());
+  if (spec.run) cmds.push(spec.run);
+  cmds.push("ls -la", "clear");
+  const box = $("quick");
+  box.replaceChildren(...[...new Set(cmds)].map((c) => {
+    const b = Object.assign(document.createElement("button"), { type: "button", textContent: c, title: `Put "${c}" on the command line` });
+    b.addEventListener("click", () => {
+      const input = $("line-input");
+      input.value = c;
+      input.focus();
+      input.setSelectionRange(c.length, c.length);
+    });
+    return b;
+  }));
+}
+
+// The visible part of the window, which shrinks when a phone's keyboard opens:
+// the expanded terminal fits it, so the prompt stays above the keyboard.
+if (window.visualViewport) {
+  const vv = () => root.style.setProperty("--vvh", `${Math.round(visualViewport.height)}px`);
+  visualViewport.addEventListener("resize", vv);
+  vv();
+}
 
 // ---- Repository fetching -------------------------------------------------
 
@@ -751,7 +797,7 @@ async function stopMachine() {
 // A click while Linux boots isn't dropped: the latest one runs next.
 let queued = null;
 
-// spec: { label, app? (shelf id), repo?: {owner,name,ref}, paths?, release?, pkgs?, bins?, setup?, run?, tip?, focus? }
+// spec: { label, app? (shelf id), quick? (suggested commands), repo?: {owner,name,ref}, paths?, release?, pkgs?, bins?, setup?, run?, tip?, focus? }
 async function launch(spec, { fresh = false } = {}) {
   if (busy) {
     queued = [spec, { fresh }];
@@ -857,7 +903,9 @@ async function launch(spec, { fresh = false } = {}) {
 
     status(`Running ${spec.label}${wisp ? "" : " (no internet)"}.`);
     if (spec.app) { m.ready.add(spec.app); markReady(); }
-    if (spec.focus !== false) term.focus();
+    setQuick(spec);
+    // On a phone, focusing the terminal would raise the keyboard over the demo.
+    if (spec.focus !== false && !TOUCH) term.focus();
   } catch (err) {
     console.error(err);
     status(err.message || String(err), true);
@@ -979,7 +1027,54 @@ describe(null);
 function markReady() {
   for (const [id, b] of chips) b.toggleAttribute("data-ready", !!machine?.ready?.has(id));
   describe(picked());
+  if ($("sheet").open) renderSheet();
 }
+
+// The tool sheet (Tools, above the terminal): the shelf as a list of large
+// rows, so a phone can pick a tool without scrolling away from the terminal.
+let sheetKind = "All";
+for (const k of KINDS) {
+  const b = Object.assign(document.createElement("button"), { type: "button", textContent: k === "All" ? `All ${CATALOG.length}` : k });
+  b.setAttribute("aria-pressed", String(k === sheetKind));
+  b.addEventListener("click", () => {
+    sheetKind = k;
+    for (const x of $("sheet-kinds").children) x.setAttribute("aria-pressed", String(x === b));
+    renderSheet();
+  });
+  $("sheet-kinds").append(b);
+}
+function renderSheet() {
+  const words = $("sheet-find").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const list = CATALOG.filter((app) => {
+    const hay = `${app.title} ${app.id} ${app.blurb} ${app.kind} ${app.repo}`.toLowerCase();
+    return (sheetKind === "All" || app.kind === sheetKind) && words.every((w) => hay.includes(w));
+  });
+  $("sheet-list").replaceChildren(...(list.length ? list.map((app) => {
+    const li = document.createElement("li");
+    const b = Object.assign(document.createElement("button"), { type: "button" });
+    if (machine?.ready?.has(app.id)) b.dataset.ready = "";
+    const size = machine?.ready?.has(app.id) ? "installed" : sizes.has(app.id) ? fmtMB(sizes.get(app.id)) : "";
+    b.append(Object.assign(document.createElement("b"), { textContent: app.title }),
+      Object.assign(document.createElement("small"), { textContent: size }),
+      Object.assign(document.createElement("span"), { textContent: `${app.kind} · ${app.blurb}` }));
+    b.addEventListener("click", () => { $("sheet").close(); openApp(app); });
+    li.append(b);
+    return li;
+  }) : [Object.assign(document.createElement("li"), { className: "none", textContent: "No tool matches that." })]));
+}
+$("sheet-find").addEventListener("input", renderSheet);
+$("sheet-find").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  $("sheet-list").querySelector("button")?.click();
+});
+$("tools-open").addEventListener("click", () => {
+  renderSheet();
+  $("sheet").showModal();
+  if (!TOUCH) $("sheet-find").focus(); // a phone's keyboard would cover the list
+});
+$("sheet-close").addEventListener("click", () => $("sheet").close());
+$("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) $("sheet").close(); }); // the backdrop
 
 function select(id) {
   for (const c of document.querySelectorAll(".chip")) c.setAttribute("aria-pressed", String(c.dataset.app === id));
@@ -1029,6 +1124,7 @@ const SHELL = {
   label: "Alpine Linux 3.24, in your tab",
   tip: "Type away: try ls /, uname -a, or sudo apk add htop && htop. Or pick a tool or repository below.",
   focus: false, // don't pull the page's focus (or a phone's keyboard) on load
+  quick: ["uname -a", "ls /", "sudo apk add htop && htop", "cat /etc/os-release"],
 };
 $("restart").addEventListener("click", () => launch({ ...SHELL, focus: true }, { fresh: true }));
 if (EMBED && start) {

@@ -122,6 +122,16 @@ once), and every tool or repo after that runs in it, in a fresh terminal.
 Restart (↻) gives a fresh machine. While Linux boots, the page prefetches the
 packages the launch will install.
 
+## Phones
+
+On touch screens (or with Keys on) the page shows a native command line under
+the terminal, suggested commands that fill it (a tool's `Try:` tip, its demo,
+or a spec's `quick` list), and the key bar. Launching a tool doesn't focus the
+terminal there, so the keyboard doesn't cover the demo, and the terminal's
+hidden text field has autocorrect and autocapitalize off. Tools opens a sheet
+of the shelf beside the terminal. The expanded terminal follows
+`visualViewport`, so it stays above an open keyboard.
+
 ## Tests
 
 `node scripts/unboxed/smoke.mjs [id...]` serves `public/`, boots each entry in
@@ -135,6 +145,7 @@ among assets the picker must skip, installed with `unboxed-release` (the
 release proxy is intercepted too), and `archive`: a repo the page can only get
 as one archive (its path is longer than tar's 100-character name field). It needs Playwright
 (`npm i --no-save playwright && npx playwright install chromium`).
+The "Smoke tests" workflow runs it for every pull request.
 
 ## Which repos to add
 
