@@ -4,7 +4,7 @@ Nov 28, 2026 · @Liam Beckman
 
 ## What Unboxed is
 
-Unboxed lets anyone try a command-line tool or a public GitHub repo in a real Linux machine that boots in their browser tab, with no install, account or server. It now lives in its own repo, `lbeckman314/unboxed`, published on GitHub Pages: a landing page at `https://lbeckman314.github.io/unboxed/` and the playground at `/unboxed/play/`.
+Unboxed lets anyone try a command-line tool or a public GitHub repo in a real Linux machine that boots in their browser tab, with no install, account or server. It now lives in its own repo, `lbeckman314/unboxed`, published on GitHub Pages at `https://liambeckman.com/unboxed/` (the custom domain of `lbeckman314.github.io`): one page whose terminal boots on load.
 
 - **The machine:** [unkernel](https://github.com/pithings/unkernel), a Linux kernel compiled to WebAssembly that runs unmodified aarch64 (64-bit ARM) programs on an emulated CPU. Unboxed boots its Alpine Linux 3.24 image.
 - **Repos:** the page fetches a repo's files from GitHub (or jsDelivr), copies them into the machine and runs the repo's `.unkernel.sh` if it has one.

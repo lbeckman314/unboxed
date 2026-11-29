@@ -10,7 +10,7 @@ holds the shelf (`catalog.js`), the image and the package mirror, plus a
 redirect for old `play/` links. Everything runs in the visitor's browser on
 [unkernel](https://github.com/pithings/unkernel); there is no server. The
 "Deploy to GitHub Pages" workflow publishes `public/unboxed/` as
-<https://lbeckman314.github.io/unboxed/>.
+<https://liambeckman.com/unboxed/>.
 
 ## Local setup
 

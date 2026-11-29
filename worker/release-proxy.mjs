@@ -24,7 +24,9 @@ export async function handleRelease(request, { allowOrigins = "*", maxBytes = 20
   const origin = request.headers.get("origin");
   const anyOrigin = allowOrigins === "*" || allowOrigins.includes?.("*");
   if (origin && !anyOrigin && !allowOrigins.includes(origin)) {
-    return new Response("This proxy serves Unboxed's own pages only.\n", { status: 403, headers: { vary: "origin" } });
+    // Readable cross-origin, so a page missing from ALLOW_ORIGINS sees why instead of a bare network error.
+    return new Response(`This proxy serves Unboxed's own pages only, and ${origin} isn't in its ALLOW_ORIGINS.\n`,
+      { status: 403, headers: { "access-control-allow-origin": origin, vary: "origin" } });
   }
   const cors = {
     "access-control-allow-origin": anyOrigin ? "*" : (origin ?? allowOrigins[0]),

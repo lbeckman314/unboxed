@@ -5,6 +5,7 @@ main = "index.mjs"
 compatibility_date = "2026-11-01"
 
 [vars]
-# Pages that may read its responses. Add your own domain here if the site moves.
-ALLOW_ORIGINS = "https://lbeckman314.github.io"
+# Pages that may read its responses (comma-separated). GitHub Pages serves the
+# site at the custom domain, so both are here; add any new domain too.
+ALLOW_ORIGINS = "https://liambeckman.com,https://lbeckman314.github.io"
 MAX_MB = "200"

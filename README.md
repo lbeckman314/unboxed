@@ -3,7 +3,7 @@
 Try popular command-line tools and GitHub repositories in a real Linux machine
 that boots in your browser tab, built on [unkernel](https://github.com/pithings/unkernel).
 
-Live at <https://lbeckman314.github.io/unboxed/>: one page, whose terminal
+Live at <https://liambeckman.com/unboxed/>: one page, whose terminal
 boots a shell on load, with the shelf of tools and a form for any repo below it.
 
 ## Run it
