@@ -9,6 +9,7 @@ add-ons) from APKINDEX files.
       "name bytes file..." -- the files (repo/aarch64/name-version.apk) that
       `apk add name` needs on top of installed.txt, and their total size. The
       guest's apk wrapper installs from these lists without reading the index.
+      Then "#size file bytes" for every file, for the page's download sizes.
 """
 import sys, re
 
@@ -57,10 +58,16 @@ def resolve(names):
     return sorted(need.values(), key=lambda p: p["name"])
 
 if closures:
-    for top in resolve(wanted):
+    every = resolve(wanted)
+    for top in every:
         files = resolve([top["name"]])
         print(top["name"], sum(p["size"] for p in files),
               *(f'{p["repo"]}/aarch64/{p["name"]}-{p["ver"]}.apk' for p in files))
+    # Each file's size, so the page can total a set of packages without
+    # counting shared dependencies twice. "#" lines: the guest's apk wrapper
+    # only reads lines that start with a package name.
+    for p in every:
+        print(f'#size {p["repo"]}/aarch64/{p["name"]}-{p["ver"]}.apk {p["size"]}')
 else:
     for p in resolve(wanted):
         print(p["repo"], p["name"], p["ver"], p["size"])

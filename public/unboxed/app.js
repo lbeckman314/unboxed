@@ -548,12 +548,22 @@ async function mirror(req) {
 // hands them to the guest from memory: the downloads overlap the boot instead
 // of following it.
 let closuresP = null;
+const fileBytes = new Map(); // "main/aarch64/x.apk" -> its size, from the "#size" lines
 const closures = () => closuresP ??= fetch(`${PKG_BASE}${ALPINE}/closures.txt`)
   .then((r) => (r.ok ? r.text() : ""))
-  .then((t) => new Map(t.split("\n").filter(Boolean).map((l) => {
-    const [name, bytes, ...files] = l.split(" ");
-    return [name, { bytes: +bytes, files }];
-  })))
+  .then((t) => {
+    const map = new Map();
+    for (const l of t.split("\n")) {
+      if (l.startsWith("#size ")) {
+        const [, f, n] = l.split(" ");
+        fileBytes.set(f, +n);
+      } else if (l) {
+        const [name, bytes, ...files] = l.split(" ");
+        map.set(name, { bytes: +bytes, files });
+      }
+    }
+    return map;
+  })
   .catch(() => new Map());
 const prefetched = new Map(); // "/v3.24/main/aarch64/x.apk" -> Promise<ArrayBuffer | null>
 let prefetchedBytes = 0;
@@ -610,7 +620,7 @@ async function bootMachine(sdkP, wisp) {
       [REPO_HOST]: (req) => (active.repo ? repoTar(active.repo, active.files, req) : new Response("No repository is open\n", { status: 404 })),
     }),
   });
-  const m = { vm, wisp, pty: null, disposers: [] };
+  const m = { vm, wisp, pty: null, disposers: [], ready: new Set() };
   vm.exited?.then(() => { if (machine === m) machine = null; });
 
   // apk: the hosted packages, then (with a network) Alpine's own mirror.
@@ -649,13 +659,14 @@ async function stopMachine() {
   endTerminal();
   const { vm } = machine;
   machine = null;
+  markReady();
   try { await vm.stop?.(); } catch {}
 }
 
 // A click while Linux boots isn't dropped: the latest one runs next.
 let queued = null;
 
-// spec: { label, repo?: {owner,name,ref}, paths?, release?, pkgs?, bins?, setup?, run?, tip?, focus? }
+// spec: { label, app? (shelf id), repo?: {owner,name,ref}, paths?, release?, pkgs?, bins?, setup?, run?, tip?, focus? }
 async function launch(spec, { fresh = false } = {}) {
   if (busy) {
     queued = [spec, { fresh }];
@@ -760,6 +771,7 @@ async function launch(spec, { fresh = false } = {}) {
     pty.ended.then(() => { if (m.pty === pty) status("The shell exited. Pick something, or ↻ for a fresh machine."); });
 
     status(`Running ${spec.label}${wisp ? "" : " (no internet)"}.`);
+    if (spec.app) { m.ready.add(spec.app); markReady(); }
     if (spec.focus !== false) term.focus();
   } catch (err) {
     console.error(err);
@@ -779,28 +791,121 @@ async function launch(spec, { fresh = false } = {}) {
 
 const fmtStars = (n) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
 
-// The shelf, as chips: each starts its tool in the terminal above.
+// The shelf, as chips: each starts its tool in the terminal above. Kinds and
+// a search box narrow it; each chip shows its download, and a line under the
+// chips says what the hovered, focused or picked tool is. A dot marks tools
+// already installed in the running machine (they start at once).
+const KINDS = ["All", "Files & search", "Editors", "Data & text", "System", "Git & shell", "Code", "Fun"];
+const fmtMB = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(b >= 10485760 ? 0 : 1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+let kind = "All";
+const chips = new Map();
+const sizes = new Map(); // app id -> bytes it downloads
+
 for (const app of CATALOG) {
   const b = document.createElement("button");
   b.className = "chip";
   b.type = "button";
   b.dataset.app = app.id;
   b.setAttribute("aria-pressed", "false");
-  b.textContent = app.title;
+  b.append(Object.assign(document.createElement("span"), { textContent: app.title }), document.createElement("small"));
   b.title = `${app.blurb} ★ ${fmtStars(app.stars)} · ${app.repo}`;
   b.addEventListener("click", () => openApp(app));
+  b.addEventListener("mouseenter", () => describe(app));
+  b.addEventListener("focus", () => describe(app));
+  b.addEventListener("mouseleave", () => describe(picked()));
+  b.addEventListener("blur", () => describe(picked()));
   $("floor").append(b);
+  chips.set(app.id, b);
+}
+for (const k of KINDS) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = k === "All" ? `All ${CATALOG.length}` : k;
+  b.setAttribute("aria-pressed", String(k === kind));
+  b.addEventListener("click", () => {
+    kind = k;
+    for (const x of $("kinds").children) x.setAttribute("aria-pressed", String(x === b));
+    filterShelf();
+  });
+  $("kinds").append(b);
+}
+$("find").addEventListener("input", filterShelf);
+$("find").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  const first = CATALOG.find((a) => !chips.get(a.id).hidden);
+  if (first) openApp(first);
+});
+
+function filterShelf() {
+  const words = $("find").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  for (const app of CATALOG) {
+    const hay = `${app.title} ${app.id} ${app.blurb} ${app.kind} ${app.repo}`.toLowerCase();
+    const show = (kind === "All" || app.kind === kind) && words.every((w) => hay.includes(w));
+    chips.get(app.id).hidden = !show;
+    shown += show;
+  }
+  if (!shown) $("pick").textContent = "No tool matches that. Try another word, or open any repository below.";
+  else describe(picked());
+}
+
+function picked() {
+  return CATALOG.find((a) => chips.get(a.id).getAttribute("aria-pressed") === "true");
+}
+
+function describe(app) {
+  const pick = $("pick");
+  if (!app) {
+    pick.textContent = "Hover over a tool to see what it is, or pick one to run it. In the search box, Enter starts the first match.";
+    return;
+  }
+  const repo = Object.assign(document.createElement("a"), { href: `https://github.com/${app.repo}`, textContent: app.repo, target: "_blank", rel: "noopener" });
+  const size = machine?.ready?.has(app.id) ? " · installed" : sizes.has(app.id) ? ` · ${fmtMB(sizes.get(app.id))} to download` : "";
+  pick.replaceChildren(Object.assign(document.createElement("b"), { textContent: app.title }),
+    ` · ${app.kind} · ★ ${fmtStars(app.stars)} · `, repo, `${size}. ${app.blurb}`);
+}
+describe(null);
+
+// Download sizes: packages from closures.txt (each file counted once, so a
+// shared library isn't counted twice), release binaries from the mirror.
+(async () => {
+  const map = await closures();
+  const binBytes = new Map();
+  await Promise.all([...new Set(CATALOG.flatMap((a) => a.bins ?? []))].map(async (n) => {
+    try {
+      const r = await fetch(`${PKG_BASE}bin/${n}`, { method: "HEAD" });
+      binBytes.set(n, +r.headers.get("content-length") || 0);
+    } catch {}
+  }));
+  for (const app of CATALOG) {
+    const files = new Set((app.pkgs ?? []).flatMap((p) => map.get(p)?.files ?? []));
+    let bytes = 0;
+    for (const f of files) bytes += fileBytes.get(f) ?? 0;
+    for (const n of app.bins ?? []) bytes += binBytes.get(n) ?? 0;
+    if (!bytes) continue;
+    sizes.set(app.id, bytes);
+    chips.get(app.id).querySelector("small").textContent = fmtMB(bytes);
+  }
+  describe(picked());
+})();
+
+// Dots for what the running machine already has.
+function markReady() {
+  for (const [id, b] of chips) b.toggleAttribute("data-ready", !!machine?.ready?.has(id));
+  describe(picked());
 }
 
 function select(id) {
   for (const c of document.querySelectorAll(".chip")) c.setAttribute("aria-pressed", String(c.dataset.app === id));
+  describe(picked());
 }
 
 function openApp(app) {
   select(app.id);
   if (!EMBED) history.replaceState(null, "", `?app=${encodeURIComponent(app.id)}${wispParam()}`);
   const files = app.files ? { repo: { ...parseRepo(app.files.repo), ref: app.files.ref ?? "" }, paths: app.files.paths } : {};
-  launch({ label: app.title, pkgs: app.pkgs, bins: app.bins, setup: app.setup, run: app.run, tip: app.tip, ...files });
+  launch({ app: app.id, label: app.title, pkgs: app.pkgs, bins: app.bins, setup: app.setup, run: app.run, tip: app.tip, ...files });
 }
 
 function wispParam() {

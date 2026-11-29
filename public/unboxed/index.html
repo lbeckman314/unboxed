@@ -148,6 +148,28 @@ html.embed .keys { padding: 6px; background: var(--raised); }
 .chip:hover, .chip:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
 .chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
 button:disabled { opacity: .55; cursor: default; }
+.shelf-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+#find {
+  flex: 1 1 180px; max-width: 280px; padding: 7px 10px; font: 400 .85rem var(--mono); color: var(--fg);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 0;
+}
+.kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+.kinds button {
+  padding: 4px 9px; font: 500 .78rem var(--text); color: var(--muted); cursor: pointer;
+  background: transparent; border: 1px solid transparent; border-radius: 0;
+}
+.kinds button:hover { color: var(--fg); }
+.kinds button[aria-pressed="true"] { color: var(--fg); border-color: var(--line); background: var(--raised); }
+.kinds button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chip { display: inline-flex; align-items: baseline; gap: 6px; }
+.chip small { font-size: .7rem; color: var(--muted); }
+.chip[aria-pressed="true"] small { color: inherit; opacity: .8; }
+.chip[data-ready]::before { content: "●"; font-size: .6rem; color: var(--ok); align-self: center; }
+.chip[aria-pressed="true"][data-ready]::before { color: inherit; }
+.chip[hidden] { display: none; }
+.pick { min-height: 2.9em; font-size: .9rem; color: var(--muted); }
+.pick b { color: var(--fg); font-weight: 600; }
+.pick a { color: var(--accent); }
 
 /* Any repo: the form, a maintainer's demo, the badge maker */
 .repo { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); border: 1px solid var(--line); }
@@ -282,8 +304,13 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
     </div>
     <div class="repo">
       <div id="any-repo">
-        <span class="label">Tools</span>
+        <div class="shelf-head">
+          <span class="label">Tools</span>
+          <input id="find" type="search" placeholder="Find a tool…" autocomplete="off" spellcheck="false" aria-label="Find a tool" aria-controls="floor">
+        </div>
+        <div class="kinds" id="kinds" role="group" aria-label="Kinds of tools"></div>
         <div class="chips" id="floor" aria-label="Tools"></div>
+        <p class="pick" id="pick" aria-live="polite"></p>
         <span class="label">Any public repository</span>
         <form id="form">
           <input id="repo" type="text" placeholder="owner/repo or https://github.com/owner/repo" autocomplete="off" spellcheck="false" required aria-label="Repository">
