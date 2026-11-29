@@ -82,8 +82,23 @@ code { font-size: .9em; }
   position: relative; padding: 10px; background: var(--term); border: 1px solid var(--line);
   box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .55); scroll-margin-top: 12px;
 }
-#term { height: 520px; overflow: hidden; }
-@media (max-width: 560px) { #term { height: 420px; } }
+#term { height: var(--term-h, 520px); overflow: hidden; }
+@media (max-width: 560px) { #term { height: var(--term-h, 420px); } }
+/* Drag (or arrow keys) to resize the terminal; double-click resets it */
+.grip {
+  height: 14px; margin-top: -8px; cursor: ns-resize; touch-action: none; position: relative;
+  display: grid; place-items: center;
+}
+.grip::before { content: ""; width: 44px; height: 4px; background: var(--line); }
+.grip:hover::before, .grip:focus-visible::before, .grip.dragging::before { background: var(--accent); }
+.grip:focus-visible { outline: none; }
+html.term-full .grip, html.embed .grip, #run:fullscreen .grip { display: none; }
+/* Browser fullscreen (⤢): the terminal and its bars fill the screen */
+#run:fullscreen { background: var(--bg); padding: 10px max(10px, env(safe-area-inset-right, 0px)) 10px max(10px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 8px; }
+#run:fullscreen .term-box { flex: 1; min-height: 0; }
+#run:fullscreen #term { height: 100%; }
+#run::backdrop { background: var(--bg); }
+#fs[hidden] { display: none; }
 .start {
   position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 10px;
   background: color-mix(in srgb, var(--term) 88%, transparent); color: var(--term-fg); border: 0; cursor: pointer; font: inherit;
@@ -159,7 +174,7 @@ html.term-full .run {
 }
 html.term-full .term-box { flex: 1; min-height: 0; }
 html.term-full #term { height: 100%; }
-html.embed #full, html.embed #tools-open { display: none; }
+html.embed #full, html.embed #tools-open, html.embed #fs { display: none; }
 
 /* ?embed=1: just the terminal, for an iframe in someone's docs */
 .embed-bar { display: none; }
@@ -314,9 +329,11 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
           <button type="button" data-font="1" aria-label="Larger text" title="Larger text">A+</button>
           <button type="button" id="keys-toggle" aria-pressed="false" aria-label="On-screen keys" title="On-screen keys">Keys</button>
           <button type="button" id="full" aria-pressed="false" aria-label="Expand the terminal" title="Expand the terminal">⛶</button>
+          <button type="button" id="fs" aria-pressed="false" aria-label="Fullscreen" title="Fullscreen" hidden>⤢</button>
         </div>
       </div>
       <div class="term-box" id="term-box"><div id="term"></div></div>
+      <div class="grip" id="grip" role="separator" aria-orientation="horizontal" aria-label="Resize the terminal (arrow keys; double-click resets)" tabindex="0"></div>
       <form class="line" id="line" autocomplete="off">
         <input id="line-input" type="text" enterkeyhint="send" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type a command, then Send" aria-label="A command to send to the terminal">
         <button type="submit" class="btn">Send</button>

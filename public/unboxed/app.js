@@ -339,6 +339,73 @@ function setFull(on) {
 }
 $("full").addEventListener("click", () => setFull(!root.classList.contains("term-full")));
 
+// Browser fullscreen (⤢), where the browser offers it for page elements
+// (iPhones don't; ⛶ covers them). Esc leaves it too.
+if (document.fullscreenEnabled && !EMBED) $("fs").hidden = false;
+$("fs").addEventListener("click", async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $("run").requestFullscreen({ navigationUI: "hide" });
+  } catch (err) { status(`Fullscreen isn't available here: ${err.message}`, true); }
+});
+document.addEventListener("fullscreenchange", () => {
+  const on = document.fullscreenElement === $("run");
+  $("fs").setAttribute("aria-pressed", String(on));
+  $("fs").setAttribute("aria-label", on ? "Leave fullscreen" : "Fullscreen");
+  $("fs").title = on ? "Leave fullscreen (Esc)" : "Fullscreen";
+  requestAnimationFrame(refit);
+  term.focus();
+});
+
+// The terminal's height: drag the grip under it, or focus it and use the
+// arrow keys (Home and End for the smallest and largest). Double-click goes
+// back to the default. Remembered in this browser.
+const TERM_H = "unboxed-term-height";
+const termMin = 200, termMax = () => Math.max(termMin, Math.round(innerHeight * 0.9));
+function setTermHeight(px, save = true) {
+  const grip = $("grip");
+  if (px == null) {
+    root.style.removeProperty("--term-h");
+    if (save) try { localStorage.removeItem(TERM_H); } catch {}
+  } else {
+    px = Math.round(Math.min(termMax(), Math.max(termMin, px)));
+    root.style.setProperty("--term-h", `${px}px`);
+    if (save) try { localStorage.setItem(TERM_H, px); } catch {}
+  }
+  const now = $("term").getBoundingClientRect().height;
+  grip.setAttribute("aria-valuemin", termMin);
+  grip.setAttribute("aria-valuemax", termMax());
+  grip.setAttribute("aria-valuenow", Math.round(now));
+  refit();
+}
+{
+  const grip = $("grip");
+  let startY = 0, startH = 0;
+  grip.addEventListener("pointerdown", (e) => {
+    startY = e.clientY;
+    startH = $("term").getBoundingClientRect().height;
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add("dragging");
+    e.preventDefault();
+  });
+  grip.addEventListener("pointermove", (e) => {
+    if (grip.hasPointerCapture(e.pointerId)) setTermHeight(startH + e.clientY - startY);
+  });
+  const end = (e) => { if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId); grip.classList.remove("dragging"); };
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+  grip.addEventListener("dblclick", () => setTermHeight(null));
+  grip.addEventListener("keydown", (e) => {
+    const h = $("term").getBoundingClientRect().height;
+    const next = { ArrowUp: h - 32, ArrowDown: h + 32, Home: termMin, End: termMax() }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    setTermHeight(next);
+  });
+  setTermHeight(null, false); // fills in its aria values
+  try { const h = +localStorage.getItem(TERM_H); if (h) setTermHeight(h, false); } catch {}
+}
+
 // ---- Typing on a phone -----------------------------------------------------
 // A native command line under the terminal (on touch screens, or with Keys on):
 // the phone's own editing, paste and dictation, then Send. Suggested commands
