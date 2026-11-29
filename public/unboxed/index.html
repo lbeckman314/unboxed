@@ -37,7 +37,7 @@
 <link rel="stylesheet" href="unboxed.css">
 <style>
 /* Layout: split hero (headline | the live terminal on a strip of tape, booted on load), then
-   tools and repos (the shelf as chips, the repo form, .unkernel.sh, badge maker), figures, FAQ.
+   tools and repos (the shelf as chips, the repo form, how repos are set up, badge maker), figures, FAQ.
    ?embed=1 shows only the terminal. */
 h1 { font-weight: 700; font-size: clamp(2.5rem, 5.6vw, 4.4rem); line-height: .98; letter-spacing: -0.04em; }
 h2 { font-weight: 700; font-size: clamp(1.9rem, 4.2vw, 3.1rem); line-height: 1.04; letter-spacing: -0.035em; }
@@ -388,7 +388,7 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
               <label for="ref">Branch, tag or commit</label>
               <input id="ref" type="text" placeholder="default branch" autocomplete="off" spellcheck="false">
               <label for="cmd">Command to run</label>
-              <input id="cmd" type="text" placeholder="the repo's .unkernel.sh, if it has one" autocomplete="off" spellcheck="false">
+              <input id="cmd" type="text" placeholder="what its files suggest" autocomplete="off" spellcheck="false">
               <label for="wisp">Wisp proxy (network)</label>
               <input id="wisp" type="text" placeholder="wss://… (empty: the default, if any; off: no internet)" autocomplete="off" spellcheck="false">
             </div>
@@ -404,18 +404,22 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
       </div>
       <div>
         <span class="label">Maintainers</span>
-        <h3>Ship a demo</h3>
-        <p>Put a <code>.unkernel.sh</code> at the root of your repo. It runs first, in the repo's directory, and can install packages or your own release binary.</p>
-<pre>#!/bin/sh
-# .unkernel.sh: runs when someone opens the repo here
-sudo apk add python3
-python3 demo.py</pre>
+        <h3>Works with your project as it is</h3>
+        <p>Unboxed reads the files a project already has, installs its language, and suggests its commands:</p>
+<pre>pyproject.toml, setup.py,  → Python; its scripts,
+requirements.txt              python3 -m &lt;package&gt;
+package.json               → Node.js; its bin, npm start
+Gemfile, *.gemspec         → Ruby; exe/ and bin/
+go.mod, Cargo.toml         → your linux-arm64 release,
+                              or how to build it
+Makefile, *.sh, README.md  → make, the scripts, glow</pre>
+        <p>Dependencies (pip, npm, bundle) install when the machine has internet. To do something else, put a <code>.unkernel.sh</code> at the root: it runs instead.</p>
       </div>
     </div>
     <div class="maker" id="badge">
       <div>
         <h3>Give your README a try-it button</h3>
-        <p>Enter a public repository to get a badge that opens it here, straight into its <code>.unkernel.sh</code> demo if it has one. Or embed the terminal in your own docs: it boots only when a reader clicks.</p>
+        <p>Enter a public repository to get a badge that opens it here, set up for its language, with its own commands to try. Or embed the terminal in your own docs: it boots only when a reader clicks.</p>
         <label class="label" for="badge-repo">Repository</label>
         <input id="badge-repo" type="text" value="BurntSushi/ripgrep" autocomplete="off" spellcheck="false" aria-describedby="badge-err">
         <span class="err" id="badge-err" role="status"></span>

@@ -66,12 +66,37 @@ program in it to `/usr/local/bin`, adding `gcompat` for glibc builds.
 
 What a repo link does, in order:
 
-1. It has a `.unkernel.sh` (one request checks): its files are copied in and
-   the script runs. The script can run `sudo unboxed-release` itself.
+1. It has a `.unkernel.sh`, or files of a project that runs from source
+   (`pyproject.toml`, `setup.py`, `requirements.txt`, `Pipfile`,
+   `package.json`, `Gemfile`; one request each checks): its files are copied
+   in. A `.unkernel.sh` then runs (it can run `sudo unboxed-release` itself);
+   otherwise the standard rules below set it up.
 2. Its release has a linux-arm64 build: no files are downloaded. A build of
    20 MB or less installs on its own; a bigger one waits for `unboxed-release`.
    `unboxed-clone` copies the source in on request.
-3. Neither (or a `?cmd=` to run): its files are copied in, as the only way in.
+3. Neither (or a `?cmd=` to run): its files are copied in and the rules apply.
+
+### The standard rules
+
+`public/unboxed/rules.js` turns a repo's files into a plan; the first rule that
+matches wins. Runtimes install from the mirror (offline); dependencies need the
+internet, so they install only with a Wisp relay, and the terminal says so
+otherwise. A project's own commands are suggested (as `Try:` and as chips
+under the terminal), never run on their own.
+
+| Found | Installs | Then, with internet | Suggests |
+| --- | --- | --- | --- |
+| `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `Pipfile`, root `*.py` | `python3` | `pip install --user --break-system-packages` (`-r requirements.txt`, `-e .`), `~/.local/bin` on PATH | its scripts, `python3 -m PKG` for a `__main__.py` (with `PYTHONPATH=src`), `main.py` and friends, the tests |
+| `package.json` | `nodejs` (`npm` when needed) | `npm ci` (with a lockfile) or `npm install` | its `bin`, `npm start`, `npm test`, `main` |
+| `Gemfile`, `*.gemspec` | `ruby` | `bundle install` into `vendor/bundle` | `exe/` and `bin/` programs |
+| `go.mod`, `Cargo.toml` | nothing | | how to build it, slowly; a release binary is preferred |
+| `Makefile` | `make` | | `make` (with `build-base`, 80 MB, for C) |
+| executable or `*.sh` scripts | `bash` if they need it | | the scripts (not install scripts) |
+| Markdown | | | `glow README.md` |
+
+No virtualenv: creating one takes about two minutes on the emulated CPU, while
+`pip install --user` takes seconds. Repos the rules get wrong can ship a
+`.unkernel.sh` instead.
 
 GitHub's release downloads send no CORS headers, so the guest's
 `http://releases.local/` goes through a small proxy, `worker/release-proxy.mjs`.
@@ -143,7 +168,9 @@ needs its executable bit, so the maintainer path stays tested without a real
 repo, and `release`: a simulated repo whose release has a linux-arm64 build
 among assets the picker must skip, installed with `unboxed-release` (the
 release proxy is intercepted too), and `archive`: a repo the page can only get
-as one archive (its path is longer than tar's 100-character name field). It needs Playwright
+as one archive (its path is longer than tar's 100-character name field), and
+`rules-python` and `rules-node`: repos with no `.unkernel.sh` that the standard
+rules set up offline, whose suggested command then runs the project. It needs Playwright
 (`npm i --no-save playwright && npx playwright install chromium`).
 The "Smoke tests" workflow runs it for every pull request.
 

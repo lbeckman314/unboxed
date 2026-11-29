@@ -2,6 +2,7 @@
 // mode (?embed=1). Linux boots on load, into a plain shell, or straight into
 // the tool (?app=) or repo (?repo=) a link names; embedded, it waits for a click.
 import { CATALOG } from "./play/catalog.js";
+import { planFor, filesOf, MARKERS } from "./rules.js";
 
 // The kernel, the distro image and the packages must all match: unkernel
 // 0.2.0-261127 boots Alpine 3.24.
@@ -653,12 +654,12 @@ async function downloadRepo(repo, paths) {
   return { sha, tree, execs, count: wanted.length, skipped };
 }
 
-// Does the repo have a .unkernel.sh? One plain request, not a listing. When it
+// Does the repo have this file? One plain request each, not a listing. When it
 // can't tell, it says yes: the download that follows finds out for sure.
-async function hasUnkernelSh({ owner, name, ref }) {
+async function hasFile({ owner, name, ref }, file) {
   const at = (ref || "HEAD").split("/").map(encodeURIComponent).join("/");
-  for (const url of [`https://raw.githubusercontent.com/${owner}/${name}/${at}/.unkernel.sh`,
-                     `https://cdn.jsdelivr.net/gh/${owner}/${name}@${at}/.unkernel.sh`]) {
+  for (const url of [`https://raw.githubusercontent.com/${owner}/${name}/${at}/${file}`,
+                     `https://cdn.jsdelivr.net/gh/${owner}/${name}@${at}/${file}`]) {
     try {
       const res = await fetch(url, { method: "HEAD" });
       if (res.ok) return true;
@@ -666,6 +667,14 @@ async function hasUnkernelSh({ owner, name, ref }) {
     } catch {}
   }
   return true;
+}
+
+// Should a repo's files come down, rather than only its release binary? Yes for
+// a .unkernel.sh, and for a project that runs from its files (Python, Node.js,
+// Ruby: rules.js's markers). A compiled project with a release uses the binary.
+async function wantsFiles(repo) {
+  const found = await Promise.all([".unkernel.sh", ...MARKERS].map((f) => hasFile(repo, f)));
+  return found.some(Boolean);
 }
 
 // A ustar archive of a downloaded repo (directories, files, executable bits),
@@ -890,12 +899,12 @@ async function launch(spec, { fresh = false } = {}) {
     // A repo's files are downloaded only when something needs them: its
     // .unkernel.sh, a command to run in it, or no release binary to install
     // instead. Otherwise unboxed-clone fetches them on request.
-    let files = null, release = null;
+    let files = null, release = null, plan = null;
     if (spec.repo && spec.release && !spec.run) {
       status(`Looking at ${spec.repo.owner}/${spec.repo.name}…`);
-      const [script, rel] = await Promise.all([hasUnkernelSh(spec.repo), findRelease(spec.repo)]);
+      const [want, rel] = await Promise.all([wantsFiles(spec.repo), findRelease(spec.repo)]);
       release = rel;
-      if (script || !release) files = await downloadRepo(spec.repo, spec.paths);
+      if (want || !release) files = await downloadRepo(spec.repo, spec.paths);
     } else if (spec.repo) {
       [files, release] = await Promise.all([downloadRepo(spec.repo, spec.paths), spec.release ? findRelease(spec.repo) : null]);
     }
@@ -939,12 +948,22 @@ async function launch(spec, { fresh = false } = {}) {
     if (spec.setup) lines.push(`{ ${spec.setup}; }`);
     if (spec.tip) lines.push(say(spec.tip, "0;33"));
     if (spec.run) lines.push(`${say(`$ ${spec.run}`, "2")}; ${spec.run}`);
-    else if (files) {
-      // The repo's files are here because its .unkernel.sh needs them, or
-      // because there was nothing to install instead.
-      lines.push(`if [ -f .unkernel.sh ]; then ${say("$ sh .unkernel.sh", "2")}; sh .unkernel.sh; else ls -la; echo; ${
-        release ? say(`Release ${release.tag} has a linux-arm64 build (${release.asset}). Install it with: unboxed-release`, "0;33")
-          : "echo 'No .unkernel.sh in this repository: explore it from the shell.'"}; fi`);
+    else if (files && files.tree[".unkernel.sh"] instanceof Uint8Array) {
+      // The project's own setup, in place of the rules.
+      lines.push(`${say("$ sh .unkernel.sh", "2")}; sh .unkernel.sh`);
+    } else if (files) {
+      // The standard rules (rules.js): what the project's files say it is.
+      plan = planFor(filesOf(files.tree, files.execs), { network: !!wisp });
+      if (plan) {
+        lines.push(say(`A ${plan.kind} project (${plan.why}).`, "0;36"));
+        if (plan.apk.length) lines.push(`${say(`$ sudo apk add ${plan.apk.join(" ")}`, "2")}; sudo apk add -q ${plan.apk.map(shq).join(" ")}`);
+        for (const cmd of plan.setup) lines.push(`${say(`$ ${cmd.replace(/^grep -q .*; export PATH/, "export PATH")}`, "2")}; ${cmd}`);
+        if (plan.note) lines.push(say(plan.note, "0;33"));
+      } else {
+        lines.push("ls -la", say("Nothing here says how to run it; explore it from the shell.", "0;33"));
+      }
+      if (release) lines.push(say(`Release ${release.tag} has a linux-arm64 build (${release.asset}). Install it with: unboxed-release`, "0;33"));
+      if (plan) lines.push(say(`Try: ${plan.tries[0]}  (more under the terminal, or type your own)`, "0;33"));
     } else if (release) {
       // No .unkernel.sh and a release binary: install that, and leave the source on GitHub.
       const mb = `${(release.size / 1048576).toFixed(1)} MB`;
@@ -970,7 +989,7 @@ async function launch(spec, { fresh = false } = {}) {
 
     status(`Running ${spec.label}${wisp ? "" : " (no internet)"}.`);
     if (spec.app) { m.ready.add(spec.app); markReady(); }
-    setQuick(spec);
+    setQuick(plan ? { ...spec, quick: [...(spec.quick ?? []), ...plan.tries] } : spec);
     // On a phone, focusing the terminal would raise the keyboard over the demo.
     if (spec.focus !== false && !TOUCH) term.focus();
   } catch (err) {

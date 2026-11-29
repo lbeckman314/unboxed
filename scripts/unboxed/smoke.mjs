@@ -4,6 +4,7 @@
 //   node scripts/unboxed/smoke.mjs jq sd htop      just these
 //   node scripts/unboxed/smoke.mjs unkernel.sh     a repo's .unkernel.sh (simulated)
 //   node scripts/unboxed/smoke.mjs archive         a repo fetched as one archive (simulated)
+//   node scripts/unboxed/smoke.mjs rules-python    a repo set up by the standard rules (also rules-node)
 //
 // Serves public/ itself (with HTTP Range, which the distro image needs), opens
 // /unboxed/?app=<id> (which starts the entry) and waits for its `check` text in
@@ -77,8 +78,11 @@ async function fakeRepo(page, owner, name, files, release, { archiveOnly = false
   if (archiveOnly) {
     await page.route("https://api.github.com/**", (r) => r.fulfill({ status: 404, headers: cors }));
     await page.route(`https://cdn.jsdelivr.net/gh/${owner}/${name}@**`, (r) => r.fulfill({ status: 404, headers: cors }));
-    await page.route(`https://raw.githubusercontent.com/${owner}/${name}/**`, (r) =>
-      r.request().url().endsWith("/.unkernel.sh") ? r.fulfill({ body: files[".unkernel.sh"], headers: cors }) : r.fulfill({ status: 404, headers: cors }));
+    // Single files only for the page's checks (.unkernel.sh, pyproject.toml...).
+    await page.route(`https://raw.githubusercontent.com/${owner}/${name}/**`, (r) => {
+      const path = decodeURIComponent(new URL(r.request().url()).pathname.split("/").slice(4).join("/"));
+      return files[path] !== undefined ? r.fulfill({ body: files[path], headers: cors }) : r.fulfill({ status: 404, headers: cors });
+    });
     return;
   }
   await page.route("https://api.github.com/**", (r) => {
@@ -165,12 +169,32 @@ const ARCHIVE = {
   }, undefined, { archiveOnly: true }),
 };
 
+// Repos with no .unkernel.sh, set up by the standard rules (rules.js): the
+// runtime installs from the mirror, and the suggested command runs the project.
+const RULES_PYTHON = {
+  id: "rules-python", path: "?repo=demo/pyhello", check: "hello from python ['--help']",
+  type: { after: "Try: PYTHONPATH=src python3 -m hello --help", text: "PYTHONPATH=src python3 -m hello --help\n" },
+  routes: (page) => fakeRepo(page, "demo", "pyhello", {
+    "pyproject.toml": `[project]\nname = "hello"\n[project.scripts]\nhello = "hello.cli:main"\n`,
+    "src/hello/__init__.py": "",
+    "src/hello/__main__.py": "import sys\nprint('hello from python', sys.argv[1:])\n",
+  }, undefined, { archiveOnly: true }),
+};
+const RULES_NODE = {
+  id: "rules-node", path: "?repo=demo/nodehello", check: "hello from node --help",
+  type: { after: "Try: node bin/hi.js --help", text: "node bin/hi.js --help\n" },
+  routes: (page) => fakeRepo(page, "demo", "nodehello", {
+    "package.json": JSON.stringify({ name: "hi", bin: { hi: "./bin/hi.js" } }),
+    "bin/hi.js": "console.log('hello from node', process.argv.slice(2).join(' '))\n",
+  }, undefined, { archiveOnly: true }),
+};
+
 // The page with nothing picked: it boots a plain shell, zsh with Oh My Zsh
 // (robbyrussell's prompt is the check).
 const SHELL = { id: "shell", path: "", check: "➜" };
 
 const wanted = process.argv.slice(2);
-const ALL = [SHELL, ...CATALOG, UNKERNEL_SH, RELEASE, RELEASE_AUTO, ARCHIVE];
+const ALL = [SHELL, ...CATALOG, UNKERNEL_SH, RELEASE, RELEASE_AUTO, ARCHIVE, RULES_PYTHON, RULES_NODE];
 const entries = wanted.length ? ALL.filter((a) => wanted.includes(a.id)) : ALL;
 if (wanted.length && entries.length !== wanted.length) {
   console.error(`Unknown ids: ${wanted.filter((w) => !ALL.some((a) => a.id === w)).join(", ")}`);

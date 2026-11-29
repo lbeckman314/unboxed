@@ -6,5 +6,8 @@ python3 zsh lazygit gum
 oh-my-zsh
 # hollywood and its widgets (GNU sort -R, find -readable)
 bash coreutils atop figlet pv bmon findutils tree
+# Runtimes the repo rules (public/unboxed/app.js) install for a project's language
+# (Go and the C toolchain are 80-110 MB each, so they come through the proxy instead)
+py3-pip nodejs npm ruby ruby-bundler make
 # gcompat lets glibc-only binaries run (see binaries.lock)
 gcompat
