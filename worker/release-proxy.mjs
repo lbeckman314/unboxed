@@ -4,13 +4,16 @@
 // `unboxed-release` in the guest installs a repo's linux-arm64 release binary
 // through it.
 //
-// It forwards exactly two kinds of request, and refuses everything else, so
+// It forwards exactly three kinds of request, and refuses everything else, so
 // it can't be used as an open proxy:
 //
 //   GET /OWNER/REPO/releases/download/TAG/ASSET        a release asset
 //     -> https://github.com/OWNER/REPO/releases/download/TAG/ASSET
 //   GET /alpine/v3.24/main/aarch64/NAME-VERSION.apk    an Alpine package the
 //     -> https://dl-cdn.alpinelinux.org/alpine/...     page's mirror doesn't host
+//   GET /archive/OWNER/REPO/REF                        a repo's files at REF (a
+//     -> https://codeload.github.com/OWNER/REPO/tar.gz/REF   commit, branch, tag
+//                                                      or HEAD), one download
 //
 // (Alpine's CDN sends no CORS headers either. apk checks every package against
 // Alpine's signed index, so passing them through needs no trust in this proxy.)
@@ -21,6 +24,7 @@
 
 const ASSET = /^\/([\w.-]+)\/([\w.-]+)\/releases\/download\/([^/]+)\/([^/]+)$/;
 const ALPINE_PKG = /^\/alpine\/(v\d+\.\d+|edge)\/(main|community)\/aarch64\/[\w.+-]+\.apk$/;
+const ARCHIVE = /^\/archive\/([\w.-]+)\/([\w.-]+)\/([\w.\/-]+)$/;
 const PASS = ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"];
 
 // allowOrigins: "*" or a list of page origins that may read the responses.
@@ -46,11 +50,16 @@ export async function handleRelease(request, { allowOrigins = "*", maxBytes = 20
   path ??= new URL(request.url).pathname;
   const m = ASSET.exec(path);
   const apk = ALPINE_PKG.test(path) && !path.includes("..");
-  if (!apk && (!m || [m[1], m[2]].some((s) => /^\.+$/.test(s)))) {
-    return fail(404, "Not a release asset (/OWNER/REPO/releases/download/TAG/ASSET) or an Alpine package (/alpine/v3.24/main/aarch64/NAME.apk).");
+  const arc = !path.includes("..") && ARCHIVE.exec(path);
+  if (!apk && !arc && (!m || [m[1], m[2]].some((s) => /^\.+$/.test(s)))) {
+    return fail(404, "Not a release asset (/OWNER/REPO/releases/download/TAG/ASSET), an Alpine package (/alpine/v3.24/main/aarch64/NAME.apk) or a repo archive (/archive/OWNER/REPO/REF).");
   }
+  if (arc && [arc[1], arc[2]].some((s) => /^\.+$/.test(s))) return fail(404, "Not a repository.");
 
-  const upstream = apk ? `https://dl-cdn.alpinelinux.org${path}` : `https://github.com${path}`;
+  const upstream = arc ? `https://codeload.github.com/${arc[1]}/${arc[2]}/tar.gz/${arc[3]}`
+    : apk ? `https://dl-cdn.alpinelinux.org${path}` : `https://github.com${path}`;
+  // A commit's archive never changes; a branch's (or HEAD's) does.
+  const immutable = !arc || /^[0-9a-f]{40}$/.test(arc[3]);
   const range = request.headers.get("range");
   let up;
   try {
@@ -59,7 +68,7 @@ export async function handleRelease(request, { allowOrigins = "*", maxBytes = 20
       headers: range ? { range } : {},
       // Cloudflare: keep popular binaries in its cache (ignored elsewhere). A
       // release asset at a given tag doesn't change.
-      cf: { cacheEverything: true, cacheTtl: 86400 },
+      cf: { cacheEverything: true, cacheTtl: immutable ? 86400 : 300 },
     });
   } catch (err) {
     return fail(502, `GitHub: ${err.message}`);
@@ -70,8 +79,16 @@ export async function handleRelease(request, { allowOrigins = "*", maxBytes = 20
     up.body?.cancel();
     return fail(413, `${(size / 1048576).toFixed(0)} MB is more than this proxy forwards (${maxBytes / 1048576} MB).`);
   }
-  const headers = { ...cors, "cache-control": "public, max-age=86400" };
+  const headers = { ...cors, "cache-control": `public, max-age=${immutable ? 86400 : 300}` };
   for (const h of PASS) if (up.headers.has(h)) headers[h] = up.headers.get(h);
-  // The body streams through: nothing is held in memory.
-  return new Response(request.method === "HEAD" ? null : up.body, { status: up.status, headers });
+  // The body streams through: nothing is held in memory. GitHub's archives
+  // often come without a length, so the cap is also counted as they pass.
+  let sent = 0;
+  const capped = up.body?.pipeThrough(new TransformStream({
+    transform(chunk, ctl) {
+      if ((sent += chunk.byteLength) > maxBytes) ctl.error(new Error(`more than ${maxBytes >> 20} MB`));
+      else ctl.enqueue(chunk);
+    },
+  }));
+  return new Response(request.method === "HEAD" ? null : capped, { status: up.status, headers });
 }

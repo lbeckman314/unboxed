@@ -3,6 +3,7 @@
 //   node scripts/unboxed/smoke.mjs                 every entry in catalog.js
 //   node scripts/unboxed/smoke.mjs jq sd htop      just these
 //   node scripts/unboxed/smoke.mjs unkernel.sh     a repo's .unkernel.sh (simulated)
+//   node scripts/unboxed/smoke.mjs archive         a repo fetched as one archive (simulated)
 //
 // Serves public/ itself (with HTTP Range, which the distro image needs), opens
 // /unboxed/?app=<id> (which starts the entry) and waits for its `check` text in
@@ -11,10 +12,12 @@
 // Set CONCURRENCY to run more entries at once (default 3).
 
 import { createHash } from "node:crypto";
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createReadStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { extname, join, normalize } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -49,8 +52,35 @@ const base = `http://127.0.0.1:${server.address().port}/unboxed/`;
 // this.
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const cors = { "access-control-allow-origin": "*" };
-// files: { path: body }; release: { tag, assets: [{ name, body }] } (optional)
-async function fakeRepo(page, owner, name, files, release) {
+// A gzipped tarball of files the way GitHub's codeload serves one: pax format,
+// everything under a top folder, bin/* executable.
+function tarball(owner, name, files) {
+  const dir = mkdtempSync(join(tmpdir(), "unboxed-archive-"));
+  const top = `${owner}-${name}-0123456`;
+  for (const [path, body] of Object.entries(files)) {
+    const f = join(dir, top, path);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, body, { mode: path.startsWith("bin/") ? 0o755 : 0o644 });
+  }
+  execFileSync("tar", ["--format=pax", "-czf", join(dir, "a.tgz"), "-C", dir, top]);
+  const out = readFileSync(join(dir, "a.tgz"));
+  rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+
+// files: { path: body }; release: { tag, assets: [{ name, body }] } (optional);
+// archiveOnly: answer only the release proxy's /archive/ (and the .unkernel.sh
+// check), so a test fails unless the page takes the one-download path.
+async function fakeRepo(page, owner, name, files, release, { archiveOnly = false } = {}) {
+  await page.route(`**/releases/archive/${owner}/${name}/**`, (r) =>
+    r.fulfill({ body: tarball(owner, name, files), headers: { ...cors, "content-type": "application/x-gzip" } }));
+  if (archiveOnly) {
+    await page.route("https://api.github.com/**", (r) => r.fulfill({ status: 404, headers: cors }));
+    await page.route(`https://cdn.jsdelivr.net/gh/${owner}/${name}@**`, (r) => r.fulfill({ status: 404, headers: cors }));
+    await page.route(`https://raw.githubusercontent.com/${owner}/${name}/**`, (r) =>
+      r.request().url().endsWith("/.unkernel.sh") ? r.fulfill({ body: files[".unkernel.sh"], headers: cors }) : r.fulfill({ status: 404, headers: cors }));
+    return;
+  }
   await page.route("https://api.github.com/**", (r) => {
     const u = new URL(r.request().url()).pathname;
     const json = (o) => r.fulfill({ contentType: "application/json", headers: cors, body: JSON.stringify(o) });
@@ -123,12 +153,24 @@ const RELEASE_AUTO = {
   ] }),
 };
 
+// A repo that arrives as one archive: a path longer than tar's 100-character
+// name field (pax records it), an executable, and a .unkernel.sh that reads both.
+const LONG = "docs/a-folder-name-long-enough/to-need-a-pax-header-in-the-archive/because-ustar-names-stop-at-100/deep.txt";
+const ARCHIVE = {
+  id: "archive", path: "?repo=demo/big", check: "deep file ok, bin/run ran",
+  routes: (page) => fakeRepo(page, "demo", "big", {
+    ".unkernel.sh": `#!/bin/sh\ngrep -q deep ${LONG} && printf 'deep file ok, ' && ./bin/run\n`,
+    [LONG]: "deep\n",
+    "bin/run": "#!/bin/sh\necho bin/run ran\n",
+  }, undefined, { archiveOnly: true }),
+};
+
 // The page with nothing picked: it boots a plain shell, zsh with Oh My Zsh
 // (robbyrussell's prompt is the check).
 const SHELL = { id: "shell", path: "", check: "➜" };
 
 const wanted = process.argv.slice(2);
-const ALL = [SHELL, ...CATALOG, UNKERNEL_SH, RELEASE, RELEASE_AUTO];
+const ALL = [SHELL, ...CATALOG, UNKERNEL_SH, RELEASE, RELEASE_AUTO, ARCHIVE];
 const entries = wanted.length ? ALL.filter((a) => wanted.includes(a.id)) : ALL;
 if (wanted.length && entries.length !== wanted.length) {
   console.error(`Unknown ids: ${wanted.filter((w) => !ALL.some((a) => a.id === w)).join(", ")}`);

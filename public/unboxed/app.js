@@ -425,8 +425,93 @@ async function fetchFile({ owner, name }, sha, path) {
   throw last;
 }
 
+// A whole repo as one download: GitHub's tarball of the commit, through the
+// release proxy (codeload.github.com sends no CORS headers), unpacked here.
+// One request instead of one per file, and no GitHub API calls: the archive
+// carries the commit (its pax comment) and each file's mode.
+async function downloadArchive({ owner, name, ref }) {
+  const label = `${owner}/${name}`;
+  status(`Downloading ${label}…`);
+  const at = (ref || "HEAD").split("/").map(encodeURIComponent).join("/");
+  const res = await fetch(`${RELEASES}/archive/${owner}/${name}/${at}`);
+  if (!res.ok) throw new Error(`${res.status} for ${label}'s archive`);
+  const reader = res.body.pipeThrough(new DecompressionStream("gzip")).getReader();
+  const cap = LIMITS.bytes * 2; // the archive holds files the limits below then skip
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    size += value.length;
+    if (size > cap) { reader.cancel(); throw new Error(`${label} is more than ${cap >> 20} MB unpacked`); }
+    status(`Downloading ${label}: ${(size / 1048576).toFixed(1)} MB…`);
+  }
+  const tar = new Uint8Array(size);
+  let at0 = 0;
+  for (const p of parts) { tar.set(p, at0); at0 += p.length; }
+
+  const dec = new TextDecoder();
+  const str = (o, n) => dec.decode(tar.subarray(o, o + n)).replace(/\0.*$/s, "");
+  const num = (o, n) => parseInt(str(o, n).trim() || "0", 8);
+  const pax = (o, n) => {
+    const out = {};
+    let i = o;
+    while (i < o + n) {
+      const sp = tar.indexOf(0x20, i);
+      const len = parseInt(dec.decode(tar.subarray(i, sp)), 10);
+      if (!len) break;
+      const rec = dec.decode(tar.subarray(sp + 1, i + len - 1));
+      const eq = rec.indexOf("=");
+      out[rec.slice(0, eq)] = rec.slice(eq + 1);
+      i += len;
+    }
+    return out;
+  };
+  const tree = {}, execs = [];
+  let sha = ref || "HEAD", count = 0, skipped = 0, total = 0, next = {};
+  for (let o = 0; o + 512 <= tar.length;) {
+    if (tar[o] === 0) break; // the two empty blocks at the end
+    const type = String.fromCharCode(tar[o + 156] || 0x30);
+    const len = num(o + 124, 12);
+    const body = o + 512;
+    const end = body + Math.ceil(len / 512) * 512;
+    if (type === "g") {
+      const g = pax(body, len);
+      if (/^[0-9a-f]{40}$/.test(g.comment ?? "")) sha = g.comment;
+    } else if (type === "x") {
+      next = pax(body, len);
+    } else {
+      const prefix = str(o + 345, 155);
+      const full = next.path ?? (prefix ? `${prefix}/${str(o, 100)}` : str(o, 100));
+      next = {};
+      const path = full.split("/").slice(1).join("/"); // drop the archive's top folder
+      if (type === "0" && path) {
+        if (len > LIMITS.file) skipped++;
+        else {
+          if (++count > LIMITS.files) throw new Error(`${label} has more files than Unboxed takes (${LIMITS.files}).`);
+          if ((total += len) > LIMITS.bytes) throw new Error(`${label} is more than Unboxed takes (${LIMITS.bytes / 1048576} MB).`);
+          const parts = path.split("/");
+          let dir = tree;
+          for (const q of parts.slice(0, -1)) dir = dir[q] ??= {};
+          dir[parts.at(-1)] = tar.slice(body, body + len);
+          if (num(o + 100, 8) & 0o111) execs.push(path);
+        }
+      }
+    }
+    o = end;
+  }
+  if (!count) throw new Error(`${label}'s archive has no files`);
+  return { sha, tree, execs, count, skipped };
+}
+
 async function downloadRepo(repo, paths) {
   const label = `${repo.owner}/${repo.name}`;
+  // Whole repos come as one archive when there's a proxy for it; a few paths
+  // (or no proxy, or a failure) come file by file.
+  if (RELEASES && !paths) {
+    try { return await downloadArchive(repo); } catch (err) { console.warn("Archive download failed; fetching files one by one:", err); }
+  }
   status(`Listing ${label}…`);
   const { sha, files } = await listFiles(repo);
   const inPaths = (p) => !paths || paths.some((x) => x.endsWith("/") ? p.startsWith(x) : p === x);
