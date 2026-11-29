@@ -67,7 +67,16 @@ code { font-size: .9em; }
 
 /* The live terminal */
 .run { min-width: 0; display: grid; gap: 8px; }
-#status { min-height: 1.5em; font: 400 .85rem var(--mono); color: var(--muted); }
+.term-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+#status { min-height: 1.5em; min-width: 0; font: 400 .85rem var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-tools { display: flex; gap: 4px; flex: none; }
+.term-tools button {
+  min-width: 34px; height: 30px; padding: 0 8px; cursor: pointer;
+  font: 600 .8rem var(--mono); color: var(--fg); background: var(--raised); border: 1px solid var(--line);
+}
+.term-tools button:hover, .term-tools button:focus-visible { border-color: var(--accent); outline: none; }
+.term-tools button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+@media (pointer: coarse) { .term-tools button { min-width: 40px; height: 36px; } }
 #status.error { color: var(--error); }
 .term-box {
   position: relative; padding: 10px; background: var(--term); border: 1px solid var(--line);
@@ -82,14 +91,31 @@ code { font-size: .9em; }
 .start b { font: 700 1.3rem var(--display); }
 .start span { font: 400 .8rem var(--mono); color: var(--term-dim); }
 .start i { font-style: normal; padding: 10px 16px; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
-/* Keys a phone's keyboard lacks, for Neovim, tmux, htop and friends */
-.keys { display: none; gap: 6px; overflow-x: auto; }
-@media (pointer: coarse) { .keys { display: flex; } }
+/* Keys a phone's keyboard lacks, for Neovim, tmux, htop and friends (on by
+   default on touch screens; the Keys button toggles them anywhere) */
+.keys { display: none; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+html.show-keys .keys { display: flex; }
 .keys button {
   flex: 0 0 auto; min-width: 44px; height: 40px; padding: 0 10px; cursor: pointer;
   font: 600 .85rem var(--mono); color: var(--fg); background: var(--raised); border: 1px solid var(--line);
 }
 .keys button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+/* Full screen: the terminal fills the window (the browser's full screen where it
+   allows one; on an iPhone, the page's own). --vv-* follow the visual viewport,
+   so it stays above a phone's on-screen keyboard. */
+html.term-full, html.term-full body { overflow: hidden; }
+html.term-full .topbar { display: none; }
+html.term-full .hero > .wrap { z-index: 100; }
+html.term-full .run {
+  position: fixed; left: 0; right: 0; top: var(--vv-top, 0px); height: var(--vv-height, 100dvh); z-index: 100;
+  display: flex; flex-direction: column; gap: 0; background: var(--term);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+html.term-full .term-bar { padding: 6px 10px; background: var(--raised); border-bottom: 1px solid var(--line); }
+html.term-full .term-box { flex: 1; min-height: 0; border: 0; box-shadow: none; }
+html.term-full #term { height: 100%; }
+html.term-full .keys { padding: 6px; background: var(--raised); border-top: 1px solid var(--line); }
 
 /* ?embed=1: just the terminal, for an iframe in someone's docs */
 .embed-bar { display: none; }
@@ -102,8 +128,8 @@ html.embed .hero .wrap { display: flex; flex-direction: column; max-width: none;
 html.embed .run { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0; }
 html.embed .embed-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 12px; font: 400 .78rem var(--mono); color: var(--muted); background: var(--raised); border-bottom: 1px solid var(--line); }
 html.embed .embed-bar a { color: var(--accent); text-decoration: none; }
-html.embed #status { margin: 0; padding: 6px 12px; font-size: .8rem; background: var(--raised); border-bottom: 1px solid var(--line); }
-html.embed #status:empty { display: none; }
+html.embed .term-bar { padding: 4px 8px 4px 12px; background: var(--raised); border-bottom: 1px solid var(--line); }
+html.embed #status { font-size: .8rem; }
 html.embed .term-box { border: 0; box-shadow: none; flex: 1; min-height: 0; }
 html.embed #term { height: 100%; }
 html.embed .keys { padding: 6px; background: var(--raised); }
@@ -208,25 +234,40 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
         <a class="btn" href="#try">Pick a tool →</a>
         <a class="btn ghost" href="#try">Run your own repo</a>
       </div>
-      <div class="facts"><span>boots in 0.3 s</span><span>Linux 7.x kernel</span><span>Alpine 3.24</span><span>no network needed</span></div>
+      <div class="facts"><span>boots in 0.3 s</span><span>Linux 7.x kernel</span><span>Alpine 3.24</span><span>works offline</span></div>
     </div>
 
     <div class="run" id="run">
       <div class="embed-bar"><span id="embed-title">unboxed</span><a id="embed-open" href="./" target="_blank" rel="noopener">Open in Unboxed ↗</a></div>
-      <div id="status" role="status"></div>
+      <div class="term-bar">
+        <div id="status" role="status"></div>
+        <div class="term-tools" role="toolbar" aria-label="Terminal">
+          <button type="button" data-font="-1" aria-label="Smaller text" title="Smaller text">A−</button>
+          <button type="button" data-font="1" aria-label="Larger text" title="Larger text">A+</button>
+          <button type="button" id="keys-toggle" aria-pressed="false" aria-label="On-screen keys" title="On-screen keys">Keys</button>
+          <button type="button" id="full" aria-pressed="false" aria-label="Full screen" title="Full screen">⛶</button>
+        </div>
+      </div>
       <div class="term-box" id="term-box"><div id="term"></div></div>
       <div class="keys" id="keys" role="toolbar" aria-label="Extra keys">
         <button type="button" data-seq="\x1b">Esc</button>
         <button type="button" data-seq="\t">Tab</button>
-        <button type="button" data-ctrl aria-pressed="false">Ctrl</button>
+        <button type="button" data-mod="ctrl" aria-pressed="false">Ctrl</button>
+        <button type="button" data-mod="alt" aria-pressed="false">Alt</button>
         <button type="button" data-seq="\x03" aria-label="Control C">^C</button>
+        <button type="button" data-seq="\x04" aria-label="Control D">^D</button>
         <button type="button" data-seq="\x1b[A" aria-label="Up">↑</button>
         <button type="button" data-seq="\x1b[B" aria-label="Down">↓</button>
         <button type="button" data-seq="\x1b[D" aria-label="Left">←</button>
         <button type="button" data-seq="\x1b[C" aria-label="Right">→</button>
+        <button type="button" data-seq="\x1b[H">Home</button>
+        <button type="button" data-seq="\x1b[F">End</button>
+        <button type="button" data-seq="\x1b[5~">PgUp</button>
+        <button type="button" data-seq="\x1b[6~">PgDn</button>
         <button type="button" data-seq="|">|</button>
         <button type="button" data-seq="~">~</button>
         <button type="button" data-seq="/">/</button>
+        <button type="button" data-seq="-">-</button>
       </div>
     </div>
   </div>
@@ -254,7 +295,7 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
               <label for="cmd">Command to run</label>
               <input id="cmd" type="text" placeholder="the repo's .unkernel.sh, if it has one" autocomplete="off" spellcheck="false">
               <label for="wisp">Wisp proxy (network)</label>
-              <input id="wisp" type="text" placeholder="wss://… (empty: no internet)" autocomplete="off" spellcheck="false">
+              <input id="wisp" type="text" placeholder="wss://… (empty: the default, if any; off: no internet)" autocomplete="off" spellcheck="false">
             </div>
           </details>
         </form>
@@ -330,7 +371,7 @@ python3 demo.py</pre>
       </details>
       <details>
         <summary>Can programs reach the internet?</summary>
-        <p>Not by default. Browsers can't open raw TCP sockets, so internet access goes through a Wisp proxy you can set in the repository options. Every tool works without one.</p>
+        <p>Browsers can't open raw TCP sockets, so internet access goes through a Wisp relay. Unboxed's own allows package registries, GitHub and a few APIs, and refuses everything else; you can set another in the repository options, or turn it off with <code>off</code>. Every tool on the shelf works without one, and <code>apk add</code> reaches every Alpine package either way.</p>
       </details>
       <details>
         <summary>Which programs can run?</summary>
@@ -391,7 +432,7 @@ import { CATALOG } from "./play/catalog.js";
     document.getElementById("badge-link").href = link;
     document.getElementById("badge-md").textContent = `[![Try it in Unboxed](${img})](${link})`;
     document.getElementById("badge-html").textContent = `<a href="${link}"><img src="${img}" alt="Try it in Unboxed" width="122" height="20"></a>`;
-    document.getElementById("badge-embed").textContent = `<iframe src="${link}&embed=1" title="${r} in Unboxed" width="100%" height="420" style="border:0" loading="lazy"></iframe>`;
+    document.getElementById("badge-embed").textContent = `<iframe src="${link}&embed=1" title="${r} in Unboxed" width="100%" height="420" style="border:0" loading="lazy" allow="fullscreen; keyboard-lock"></iframe>`;
   };
   input.addEventListener("input", update);
   update();

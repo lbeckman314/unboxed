@@ -1,0 +1,34 @@
+# systemd unit for Unboxed's Wisp relay: /etc/systemd/system/unboxed-wisp.service
+[Unit]
+Description=Unboxed Wisp relay (internet for the in-browser machine, allow-listed hosts only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=unboxed-wisp
+Group=unboxed-wisp
+WorkingDirectory=/opt/unboxed-wisp
+ExecStart=/usr/bin/node /opt/unboxed-wisp/server.mjs
+Environment=HOST=127.0.0.1
+Environment=PORT=5001
+Environment=ALLOW_ORIGINS=https://liambeckman.com,https://lbeckman314.github.io
+Environment=MAX_PER_IP=4
+Environment=LOG_LEVEL=WARN
+Restart=always
+RestartSec=2
+
+# It only needs to open outbound connections and listen on localhost.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

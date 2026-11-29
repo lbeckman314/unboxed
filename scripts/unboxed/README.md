@@ -75,8 +75,11 @@ What a repo link does, in order:
 
 GitHub's release downloads send no CORS headers, so the guest's
 `http://releases.local/` goes through a small proxy, `worker/release-proxy.mjs`.
-It forwards only `/OWNER/REPO/releases/download/TAG/ASSET` to github.com,
-streams the file back with CORS headers, and refuses everything else. It is
+It forwards only `/OWNER/REPO/releases/download/TAG/ASSET` to github.com and
+`/alpine/v3.24/…/aarch64/NAME.apk` to Alpine's CDN, streams the file back with
+CORS headers, and refuses everything else. The Alpine half fills in packages
+the mirror doesn't host, so `apk add` reaches every Alpine package with no
+network (apk still checks each against the signed index). It is
 plain `fetch` code, so the same file runs in both places:
 
 | Where | Proxy |

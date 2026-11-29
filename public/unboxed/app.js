@@ -59,6 +59,14 @@ rm -f "$sums"
 // The deployed Worker: set this to its URL after `npx wrangler deploy` in worker/.
 const RELEASES_DEPLOYED = "https://unboxed-releases.lbeckman314.workers.dev";
 const REL_HOST = "releases.local";
+// The guest's internet: Unboxed's Wisp relay (wisp/, on the droplet), which
+// allows a short list of hosts. Set this to its wss:// URL once it's running.
+// The Options field (or ?wisp=URL) picks another relay; "off" turns it off.
+const WISP_DEPLOYED = "";
+const wispUrl = () => {
+  const typed = $("wisp").value.trim();
+  return typed === "off" ? "" : typed || WISP_DEPLOYED;
+};
 // A repo with no .unkernel.sh installs its release binary on its own when it's
 // at most this big; a bigger one waits for someone to run unboxed-release.
 const AUTO_RELEASE_BYTES = 20 << 20;
@@ -188,26 +196,28 @@ const status = (msg, isError = false) => {
 };
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-// Typing goes through here so the key bar's sticky Ctrl can turn the next
-// letter into its control code (Ctrl then b is tmux's prefix, ^B).
-let ctrlArmed = false;
+let current = null; // the running machine: { vm, pty, disposers }
+let busy = false;
+
+// Typing goes through here so the key bar's sticky Ctrl and Alt can change the
+// next key: Ctrl then b is tmux's prefix (^B), Alt then x is Esc x.
+const mods = { ctrl: false, alt: false };
 function send(d) {
   if (!current?.pty) return;
-  if (ctrlArmed && d.length === 1 && /[@-_a-z]/i.test(d)) {
-    d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
-    setCtrl(false);
-  }
+  if (mods.ctrl && d.length === 1 && /[@-_a-z]/i.test(d)) d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
+  if (mods.alt) d = `\x1b${d}`;
+  if (mods.ctrl || mods.alt) setMod("ctrl", false), setMod("alt", false);
   current.pty.write(d);
 }
-function setCtrl(on) {
-  ctrlArmed = on;
-  document.querySelector("[data-ctrl]").setAttribute("aria-pressed", String(on));
+function setMod(name, on) {
+  mods[name] = on;
+  document.querySelector(`[data-mod="${name}"]`).setAttribute("aria-pressed", String(on));
 }
 for (const b of document.querySelectorAll("#keys button")) {
   // pointerdown + preventDefault keeps focus (and the phone's keyboard) on the terminal
   b.addEventListener("pointerdown", (e) => e.preventDefault());
   b.addEventListener("click", () => {
-    if (b.hasAttribute("data-ctrl")) setCtrl(!ctrlArmed);
+    if (b.dataset.mod) setMod(b.dataset.mod, !mods[b.dataset.mod]);
     else send(JSON.parse(`"${b.dataset.seq.replace(/\\x/g, "\\u00")}"`));
     term.focus();
   });
@@ -222,6 +232,71 @@ const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open($("term"));
 fit.fit();
+
+// ---- Terminal size, text size and keys -------------------------------------
+
+const root = document.documentElement;
+// The guest's terminal follows the box, whatever resized it: the window, full
+// screen, the key bar, a phone's keyboard, or the text size.
+const refit = () => {
+  try { fit.fit(); } catch { return; }
+  current?.pty?.resize(term.cols, term.rows);
+};
+new ResizeObserver(() => requestAnimationFrame(refit)).observe($("term-box"));
+
+const FONT_KEY = "unboxed-font-size";
+function setFont(n) {
+  n = Math.min(24, Math.max(9, Math.round(n)));
+  term.options.fontSize = n;
+  try { localStorage.setItem(FONT_KEY, n); } catch {}
+  refit();
+}
+let savedFont = 0;
+try { savedFont = +localStorage.getItem(FONT_KEY); } catch {}
+setFont(savedFont || (matchMedia("(max-width: 560px)").matches ? 12 : 14));
+for (const b of document.querySelectorAll("[data-font]")) {
+  b.addEventListener("pointerdown", (e) => e.preventDefault());
+  b.addEventListener("click", () => setFont(term.options.fontSize + +b.dataset.font));
+}
+
+// On-screen keys: on by default on touch screens, a toggle anywhere.
+function showKeys(on) {
+  root.classList.toggle("show-keys", on);
+  $("keys-toggle").setAttribute("aria-pressed", String(on));
+}
+showKeys(matchMedia("(pointer: coarse)").matches);
+$("keys-toggle").addEventListener("click", () => { showKeys(!root.classList.contains("show-keys")); term.focus(); });
+
+// Full screen: the browser's own where it allows it for an element (not on an
+// iPhone), and the page's fixed layout either way. In the browser's, Esc is
+// kept for the terminal where Keyboard Lock exists (holding Esc still exits).
+const vv = window.visualViewport;
+function trackViewport() {
+  if (!vv) return;
+  root.style.setProperty("--vv-height", `${vv.height}px`);
+  root.style.setProperty("--vv-top", `${vv.offsetTop}px`);
+}
+vv?.addEventListener("resize", trackViewport);
+vv?.addEventListener("scroll", trackViewport);
+async function setFull(on) {
+  if (on === root.classList.contains("term-full")) return;
+  root.classList.toggle("term-full", on);
+  $("full").setAttribute("aria-pressed", String(on));
+  $("full").setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
+  $("full").title = on ? "Leave full screen" : "Full screen";
+  trackViewport();
+  if (on) {
+    try { await $("run").requestFullscreen?.({ navigationUI: "hide" }); } catch {}
+    try { await navigator.keyboard?.lock?.(["Escape"]); } catch {}
+  } else {
+    try { navigator.keyboard?.unlock?.(); } catch {}
+    if (document.fullscreenElement) try { await document.exitFullscreen(); } catch {}
+  }
+  refit();
+  term.focus();
+}
+$("full").addEventListener("click", () => setFull(!root.classList.contains("term-full")));
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
 
 // ---- Repository fetching -------------------------------------------------
 
@@ -413,10 +488,24 @@ async function repoTar(repo, have, req) {
   }
 }
 
+// http://pkgs.local/: the hosted mirror. It carries Alpine's whole (signed)
+// index but only some of the packages, and apk doesn't fall back to another
+// repository when one 404s. So a package the mirror lacks comes from Alpine's
+// CDN through the proxy (worker/), and every Alpine package installs, network
+// or not. apk checks each one against the signed index either way.
+async function mirror(req) {
+  const path = new URL(req.url).pathname;
+  const headers = {};
+  for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) if (req.headers.has(h)) headers[h] = req.headers.get(h);
+  const res = await fetch(PKG_BASE.replace(/\/+$/, "") + path, { method: req.method, headers });
+  if (res.status === 404 && RELEASES && /\.apk$/.test(path) && path.startsWith(`/${ALPINE}/`)) {
+    return fetch(`${RELEASES}/alpine${path}`, { method: req.method, headers });
+  }
+  return res;
+}
+
 // ---- Booting ---------------------------------------------------------------
 
-let current = null; // { vm, disposers }
-let busy = false;
 
 async function stopCurrent() {
   if (!current) return;
@@ -454,12 +543,12 @@ async function launch(spec) {
     const support = await checkSupport();
     if (!support.ok) throw new Error(`This browser can't run unkernel: ${support.problems.join("; ")}`);
 
-    const wisp = $("wisp").value.trim();
+    const wisp = wispUrl();
     const vm = await createKernel({
       distro: DISTRO,
       memoryMiB: 512,
       net: fetchRoutes(wisp ? wispBackend(wisp) : undefined, {
-        [PKG_HOST]: PKG_BASE,
+        [PKG_HOST]: mirror,
         ...(RELEASES ? { [REL_HOST]: RELEASES } : {}),
         ...(spec.repo ? { [REPO_HOST]: (req) => repoTar(spec.repo, files, req) } : {}),
       }),
@@ -543,9 +632,6 @@ async function launch(spec) {
     current.pty = pty;
     const sub = term.onData((d) => send(d));
     current.disposers.push(() => sub.dispose());
-    const onResize = () => { fit.fit(); pty.resize(term.cols, term.rows); };
-    window.addEventListener("resize", onResize);
-    current.disposers.push(() => window.removeEventListener("resize", onResize));
     pty.output.pipeTo(new WritableStream({ write: (b) => term.write(b) })).catch(() => {});
     pty.ended.then(() => { if (current?.vm === vm) status("The shell exited. Pick something to start again."); });
 

@@ -1,0 +1,6 @@
+# Caddy site block for the relay: add it to /etc/caddy/Caddyfile, then
+# `sudo systemctl reload caddy`. Caddy gets the TLS certificate itself once
+# wisp.liambeckman.com points at this droplet (a DNS A record).
+wisp.liambeckman.com {
+	reverse_proxy 127.0.0.1:5001
+}

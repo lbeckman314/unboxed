@@ -1,0 +1,16 @@
+{
+  "name": "unboxed-wisp",
+  "private": true,
+  "description": "Unboxed's Wisp relay, with a host allow-list",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "0.5.3"
+  }
+}

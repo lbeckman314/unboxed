@@ -33,7 +33,8 @@ Needs a browser with JSPI: Chrome or Edge 137+, Firefox 153+, Safari 27+.
 | `public/unboxed/play/` | The shelf (`catalog.js`), the image and package mirror, and a redirect from the old playground URL |
 | `public/unboxed/unboxed.css`, `theme.js`, `badge.svg`, `og.png`, `favicon.svg`, `apple-touch-icon.png` | Shared look, theme handling, the try-it badge, the share image, the icons |
 | `scripts/unboxed/` | Package mirror builder, asset fetcher, smoke tests, and their README |
-| `worker/` | The release proxy, as a Cloudflare Worker (also served by `serve.mjs`) |
+| `worker/` | The release and Alpine package proxy, as a Cloudflare Worker (also served by `serve.mjs`) |
+| `wisp/` | The Wisp relay that gives the machine internet, for allow-listed hosts only (runs on a server; see its README) |
 | `.github/workflows/pages.yaml` | Deploys `public/unboxed/` to GitHub Pages on every push to `main` |
 | `.github/workflows/unboxed-refresh.yaml` | The weekly refresh-and-test workflow |
 | `serve.mjs` | The local server above, with the release proxy at `/releases/` |

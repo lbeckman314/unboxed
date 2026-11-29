@@ -4,18 +4,23 @@
 // `unboxed-release` in the guest installs a repo's linux-arm64 release binary
 // through it.
 //
-// It forwards exactly one kind of request, a release asset:
+// It forwards exactly two kinds of request, and refuses everything else, so
+// it can't be used as an open proxy:
 //
-//   GET /OWNER/REPO/releases/download/TAG/ASSET
+//   GET /OWNER/REPO/releases/download/TAG/ASSET        a release asset
 //     -> https://github.com/OWNER/REPO/releases/download/TAG/ASSET
+//   GET /alpine/v3.24/main/aarch64/NAME-VERSION.apk    an Alpine package the
+//     -> https://dl-cdn.alpinelinux.org/alpine/...     page's mirror doesn't host
 //
-// and refuses everything else, so it can't be used as an open proxy.
+// (Alpine's CDN sends no CORS headers either. apk checks every package against
+// Alpine's signed index, so passing them through needs no trust in this proxy.)
 //
 // Plain fetch API (Request in, Response out) with no dependencies, so the same
 // code runs in the Cloudflare Worker (worker/index.mjs) and in Node under
 // serve.mjs (at /releases/), which is how it's tested locally.
 
 const ASSET = /^\/([\w.-]+)\/([\w.-]+)\/releases\/download\/([^/]+)\/([^/]+)$/;
+const ALPINE_PKG = /^\/alpine\/(v\d+\.\d+|edge)\/(main|community)\/aarch64\/[\w.+-]+\.apk$/;
 const PASS = ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"];
 
 // allowOrigins: "*" or a list of page origins that may read the responses.
@@ -40,11 +45,12 @@ export async function handleRelease(request, { allowOrigins = "*", maxBytes = 20
   if (request.method !== "GET" && request.method !== "HEAD") return fail(405, "Only GET and HEAD.");
   path ??= new URL(request.url).pathname;
   const m = ASSET.exec(path);
-  if (!m || [m[1], m[2]].some((s) => /^\.+$/.test(s))) {
-    return fail(404, "Not a release asset: expected /OWNER/REPO/releases/download/TAG/ASSET.");
+  const apk = ALPINE_PKG.test(path) && !path.includes("..");
+  if (!apk && (!m || [m[1], m[2]].some((s) => /^\.+$/.test(s)))) {
+    return fail(404, "Not a release asset (/OWNER/REPO/releases/download/TAG/ASSET) or an Alpine package (/alpine/v3.24/main/aarch64/NAME.apk).");
   }
 
-  const upstream = `https://github.com${path}`;
+  const upstream = apk ? `https://dl-cdn.alpinelinux.org${path}` : `https://github.com${path}`;
   const range = request.headers.get("range");
   let up;
   try {
@@ -58,7 +64,7 @@ export async function handleRelease(request, { allowOrigins = "*", maxBytes = 20
   } catch (err) {
     return fail(502, `GitHub: ${err.message}`);
   }
-  if (!up.ok) return fail(up.status === 404 ? 404 : 502, `GitHub answered ${up.status} for ${upstream}`);
+  if (!up.ok) return fail(up.status === 404 ? 404 : 502, `${new URL(upstream).host} answered ${up.status} for ${upstream}`);
   const size = +(up.headers.get("content-length") ?? 0);
   if (size > maxBytes) {
     up.body?.cancel();
