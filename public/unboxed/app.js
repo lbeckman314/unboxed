@@ -267,36 +267,23 @@ function showKeys(on) {
 showKeys(matchMedia("(pointer: coarse)").matches);
 $("keys-toggle").addEventListener("click", () => { showKeys(!root.classList.contains("show-keys")); term.focus(); });
 
-// Full screen: the browser's own where it allows it for an element (not on an
-// iPhone), and the page's fixed layout either way. In the browser's, Esc is
-// kept for the terminal where Keyboard Lock exists (holding Esc still exits).
-const vv = window.visualViewport;
-function trackViewport() {
-  if (!vv) return;
-  root.style.setProperty("--vv-height", `${vv.height}px`);
-  root.style.setProperty("--vv-top", `${vv.offsetTop}px`);
-}
-vv?.addEventListener("resize", trackViewport);
-vv?.addEventListener("scroll", trackViewport);
-async function setFull(on) {
-  if (on === root.classList.contains("term-full")) return;
+// Expanded: the terminal takes the whole hero section (the headline steps
+// aside), sized to fill the first screen under the top bar.
+const topbar = document.querySelector(".topbar");
+const measureTopbar = () => root.style.setProperty("--topbar-h", `${topbar?.offsetHeight ?? 0}px`);
+window.addEventListener("resize", measureTopbar);
+function setFull(on) {
   root.classList.toggle("term-full", on);
+  const label = on ? "Shrink the terminal" : "Expand the terminal";
   $("full").setAttribute("aria-pressed", String(on));
-  $("full").setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
-  $("full").title = on ? "Leave full screen" : "Full screen";
-  trackViewport();
-  if (on) {
-    try { await $("run").requestFullscreen?.({ navigationUI: "hide" }); } catch {}
-    try { await navigator.keyboard?.lock?.(["Escape"]); } catch {}
-  } else {
-    try { navigator.keyboard?.unlock?.(); } catch {}
-    if (document.fullscreenElement) try { await document.exitFullscreen(); } catch {}
-  }
+  $("full").setAttribute("aria-label", label);
+  $("full").title = label;
+  measureTopbar();
+  if (on) window.scrollTo({ top: 0 }); // the hero sits right under the top bar
   refit();
   term.focus();
 }
 $("full").addEventListener("click", () => setFull(!root.classList.contains("term-full")));
-document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
 
 // ---- Repository fetching -------------------------------------------------
 

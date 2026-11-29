@@ -101,21 +101,21 @@ html.show-keys .keys { display: flex; }
 }
 .keys button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
-/* Full screen: the terminal fills the window (the browser's full screen where it
-   allows one; on an iPhone, the page's own). --vv-* follow the visual viewport,
-   so it stays above a phone's on-screen keyboard. */
-html.term-full, html.term-full body { overflow: hidden; }
-html.term-full .topbar { display: none; }
-html.term-full .hero > .wrap { z-index: 100; }
-html.term-full .run {
-  position: fixed; left: 0; right: 0; top: var(--vv-top, 0px); height: var(--vv-height, 100dvh); z-index: 100;
-  display: flex; flex-direction: column; gap: 0; background: var(--term);
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+/* Expanded: the terminal takes the whole hero, edge to edge, and the hero fills
+   the first screen under the top bar (--topbar-h is measured). The page still
+   scrolls on to the rest below it. */
+html.term-full .hero .copy { display: none; }
+html.term-full .hero::before { display: none; }
+html.term-full .hero > .wrap {
+  display: block; max-width: none; padding: 10px max(10px, env(safe-area-inset-right, 0px)) 10px max(10px, env(safe-area-inset-left, 0px));
 }
-html.term-full .term-bar { padding: 6px 10px; background: var(--raised); border-bottom: 1px solid var(--line); }
-html.term-full .term-box { flex: 1; min-height: 0; border: 0; box-shadow: none; }
+html.term-full .run {
+  display: flex; flex-direction: column; gap: 8px;
+  height: calc(100svh - var(--topbar-h, 64px) - 20px); min-height: 320px;
+}
+html.term-full .term-box { flex: 1; min-height: 0; }
 html.term-full #term { height: 100%; }
-html.term-full .keys { padding: 6px; background: var(--raised); border-top: 1px solid var(--line); }
+html.embed #full { display: none; }
 
 /* ?embed=1: just the terminal, for an iframe in someone's docs */
 .embed-bar { display: none; }
@@ -245,7 +245,7 @@ footer .wrap { padding-block: 28px 44px; display: flex; flex-wrap: wrap; justify
           <button type="button" data-font="-1" aria-label="Smaller text" title="Smaller text">A−</button>
           <button type="button" data-font="1" aria-label="Larger text" title="Larger text">A+</button>
           <button type="button" id="keys-toggle" aria-pressed="false" aria-label="On-screen keys" title="On-screen keys">Keys</button>
-          <button type="button" id="full" aria-pressed="false" aria-label="Full screen" title="Full screen">⛶</button>
+          <button type="button" id="full" aria-pressed="false" aria-label="Expand the terminal" title="Expand the terminal">⛶</button>
         </div>
       </div>
       <div class="term-box" id="term-box"><div id="term"></div></div>
@@ -432,7 +432,7 @@ import { CATALOG } from "./play/catalog.js";
     document.getElementById("badge-link").href = link;
     document.getElementById("badge-md").textContent = `[![Try it in Unboxed](${img})](${link})`;
     document.getElementById("badge-html").textContent = `<a href="${link}"><img src="${img}" alt="Try it in Unboxed" width="122" height="20"></a>`;
-    document.getElementById("badge-embed").textContent = `<iframe src="${link}&embed=1" title="${r} in Unboxed" width="100%" height="420" style="border:0" loading="lazy" allow="fullscreen; keyboard-lock"></iframe>`;
+    document.getElementById("badge-embed").textContent = `<iframe src="${link}&embed=1" title="${r} in Unboxed" width="100%" height="420" style="border:0" loading="lazy"></iframe>`;
   };
   input.addEventListener("input", update);
   update();
