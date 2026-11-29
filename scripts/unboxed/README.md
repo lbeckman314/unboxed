@@ -75,8 +75,10 @@ What a repo link does, in order:
 
 GitHub's release downloads send no CORS headers, so the guest's
 `http://releases.local/` goes through a small proxy, `worker/release-proxy.mjs`.
-It forwards only `/OWNER/REPO/releases/download/TAG/ASSET` to github.com and
-`/alpine/v3.24/…/aarch64/NAME.apk` to Alpine's CDN, streams the file back with
+It forwards only `/OWNER/REPO/releases/download/TAG/ASSET` to github.com,
+`/alpine/v3.24/…/aarch64/NAME.apk` to Alpine's CDN and `/archive/OWNER/REPO/REF`
+to codeload.github.com (a whole repo as one tarball, which the page unpacks;
+without the proxy it downloads repos file by file), streams the file back with
 CORS headers, and refuses everything else. The Alpine half fills in packages
 the mirror doesn't host, so `apk add` reaches every Alpine package with no
 network (apk still checks each against the signed index). It is
@@ -99,8 +101,26 @@ npx wrangler deploy    # prints https://unboxed-releases.<subdomain>.workers.dev
 Then set `RELEASES_DEPLOYED` to that URL. `ALLOW_ORIGINS` in
 `worker/wrangler.toml` lists the pages that may use it (other sites get 403);
 add your own domain there if the site moves. `MAX_MB` caps the asset size
-(default 200). Cloudflare caches assets for a day, so popular binaries aren't
-fetched from GitHub for every visitor.
+(default 200, also counted as an archive streams, since GitHub often sends no
+length). Cloudflare caches assets, and archives of a full commit SHA, for a
+day, so popular ones aren't fetched from GitHub for every visitor. After
+changing `release-proxy.mjs`, run `npx wrangler deploy` again.
+
+## Fast installs
+
+Reading Alpine's index (20,000 packages) takes the emulated CPU about 4 s, so
+every `apk add` used to start with that. `build-apk.sh` now also writes
+`apk/v3.24/closures.txt` (`resolve.py --closures`): for each mirrored package,
+the files `apk add NAME` needs. The page installs an `apk` wrapper at
+`/usr/local/sbin/apk`, ahead of the real one on every PATH (sudo's too): for
+plain `apk add NAME…` of mirrored packages it downloads those files and has the
+real apk install them, still checking Alpine's signatures, without the index
+(about 0.6 s instead of 4 s). Anything else goes to the real apk unchanged.
+
+The page also keeps one machine per tab: it boots once (the kernel compiles
+once), and every tool or repo after that runs in it, in a fresh terminal.
+Restart (↻) gives a fresh machine. While Linux boots, the page prefetches the
+packages the launch will install.
 
 ## Tests
 
@@ -112,7 +132,8 @@ simulated repo (the GitHub API and jsDelivr are intercepted) whose
 needs its executable bit, so the maintainer path stays tested without a real
 repo, and `release`: a simulated repo whose release has a linux-arm64 build
 among assets the picker must skip, installed with `unboxed-release` (the
-release proxy is intercepted too). It needs Playwright
+release proxy is intercepted too), and `archive`: a repo the page can only get
+as one archive (its path is longer than tar's 100-character name field). It needs Playwright
 (`npm i --no-save playwright && npx playwright install chromium`).
 
 ## Which repos to add

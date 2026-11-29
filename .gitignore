@@ -6,3 +6,6 @@ public/unboxed/play/.apk-*.tar.gz
 
 node_modules/
 .DS_Store
+
+# Wrangler's local cache (it names the Cloudflare account)
+.wrangler/
